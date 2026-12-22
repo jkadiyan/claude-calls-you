@@ -5,6 +5,7 @@ import {
   CallLog,
   CallMeta,
   CallSchedule,
+  Contact,
   ContextItem,
   DashboardUser,
   Env,
@@ -20,6 +21,7 @@ const KEYS = {
   schedules: "cfg:schedules",
   integrations: "cfg:integrations",
   context: "cfg:context",
+  contacts: "cfg:contacts",
   users: "cfg:users",
   session: (hash: string) => `sess:${hash}`,
   youtubeSnapshot: "cache:youtube_snapshot",
@@ -717,4 +719,31 @@ export async function deleteSessionByRawToken(env: Env, rawToken: string): Promi
   if (!rawToken) return;
   const tokenHash = await sha256Hex(rawToken);
   await env.CALLS.delete(KEYS.session(tokenHash));
+}
+
+// ---------- Contacts Directory ----------
+
+export function normalizePhone(raw: string): string {
+  const cleaned = raw.trim().replace(/[\s\-()]/g, "");
+  if (!cleaned) return "";
+  if (cleaned.startsWith("+")) return cleaned;
+  if (/^\d{10}$/.test(cleaned)) return `+91${cleaned}`;
+  if (/^\d{11,15}$/.test(cleaned)) return `+${cleaned}`;
+  return cleaned;
+}
+
+export async function getContacts(env: Env): Promise<Contact[]> {
+  const raw = await env.CALLS.get(KEYS.contacts);
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw) as Contact[];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveContacts(env: Env, contacts: Contact[]): Promise<Contact[]> {
+  await env.CALLS.put(KEYS.contacts, JSON.stringify(contacts.slice(0, 500)));
+  return contacts.slice(0, 500);
 }

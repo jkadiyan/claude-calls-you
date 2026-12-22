@@ -18,6 +18,7 @@ import {
   ensureWorkerUrlSaved,
   getAgendas,
   getCallLog,
+  getContacts,
   getContextItems,
   getIntegrations,
   getSchedules,
@@ -27,6 +28,7 @@ import {
   getYouTubeSnapshot,
   hashPassword,
   listCallLogs,
+  normalizePhone,
   randomToken,
   resolveSecretUpdate,
   safeEqual,
@@ -34,6 +36,7 @@ import {
   sanitizeUser,
   saveAgendas,
   saveCallLog,
+  saveContacts,
   saveContextItems,
   saveIntegrations,
   saveSchedules,
@@ -48,6 +51,7 @@ import {
   CallEvent,
   CallOverride,
   CallSchedule,
+  Contact,
   ContextItem,
   DashboardUser,
   Env,
@@ -264,7 +268,7 @@ async function handleApi(
 
   if (path === "/api/bootstrap" && method === "GET") {
     ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
-    const [settings, agendas, schedules, integrations, calls, context, youtubeSnapshot, rawUsers] =
+    const [settings, agendas, schedules, integrations, calls, context, contacts, youtubeSnapshot, rawUsers] =
       await Promise.all([
         getSettings(env),
         getAgendas(env),
@@ -272,6 +276,7 @@ async function handleApi(
         getIntegrations(env),
         listCallLogs(env, 50),
         getContextItems(env),
+        getContacts(env),
         getYouTubeSnapshot(env),
         hasRole(session, ["admin"]) ? ensureEnvSeedAdmin(env) : Promise.resolve([] as DashboardUser[]),
       ]);
@@ -291,6 +296,7 @@ async function handleApi(
       integrations: sanInt,
       calls,
       context,
+      contacts,
       youtubeSnapshot,
     });
   }
@@ -496,6 +502,104 @@ async function handleApi(
     return json({ ok: true, agendas: next });
   }
 
+  // ---------- Contacts Directory & Batch Calling ----------
+  if (path === "/api/contacts" && method === "GET") {
+    return json({ contacts: await getContacts(env) });
+  }
+
+  if (path === "/api/contacts" && method === "POST") {
+    const body = await readJson<Partial<Contact>>(request);
+    const name = (body.name || "").trim();
+    const phone = normalizePhone(body.phone || "");
+    if (!name || !/^\+\d{7,15}$/.test(phone)) {
+      return json({ error: "Valid name and phone number (e.g. +919876543210 or 10 digits) are required." }, 400);
+    }
+    const contacts = await getContacts(env);
+    const now = new Date().toISOString();
+    const created: Contact = {
+      id: uid("cnt"),
+      name: name.slice(0, 80),
+      phone,
+      relationship: (body.relationship || "").trim().slice(0, 40),
+      notes: (body.notes || "").trim().slice(0, 1000),
+      defaultAgendaId: (body.defaultAgendaId || "").trim(),
+      voiceOverride: (body.voiceOverride || "").trim(),
+      languageModeOverride: (body.languageModeOverride || "") as Contact["languageModeOverride"],
+      callCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    contacts.unshift(created);
+    await saveContacts(env, contacts);
+    return json({ ok: true, contact: created, contacts });
+  }
+
+  if (path === "/api/contacts/batch-call" && method === "POST") {
+    const body = await readJson<{
+      contactIds?: string[];
+      agendaId?: string;
+      voice?: string;
+      extraContext?: string;
+    }>(request);
+    const ids = Array.isArray(body.contactIds) ? body.contactIds.slice(0, 20) : [];
+    if (ids.length === 0) return json({ error: "Select at least one contact." }, 400);
+    const results: Array<{ contactId: string; name?: string; ok: boolean; callSid?: string; error?: string }> = [];
+    for (const contactId of ids) {
+      try {
+        const res = await placeCall(
+          env,
+          {
+            contactId,
+            agendaId: body.agendaId || undefined,
+            voice: body.voice || undefined,
+            extraContext: body.extraContext || undefined,
+            source: "batch-call",
+          },
+          ctx,
+        );
+        results.push({ contactId, name: res.contactName, ok: true, callSid: res.callSid });
+      } catch (err) {
+        results.push({ contactId, ok: false, error: String(err instanceof Error ? err.message : err).slice(0, 200) });
+      }
+    }
+    return json({ ok: true, results, contacts: await getContacts(env) });
+  }
+
+  if (path.startsWith("/api/contacts/") && method === "PUT") {
+    const id = decodeURIComponent(path.slice("/api/contacts/".length));
+    const body = await readJson<Partial<Contact>>(request);
+    const contacts = await getContacts(env);
+    const idx = contacts.findIndex((c) => c.id === id);
+    if (idx === -1) return json({ error: "Contact not found." }, 404);
+    const nextPhone = body.phone !== undefined ? normalizePhone(body.phone) : contacts[idx].phone;
+    if (!/^\+\d{7,15}$/.test(nextPhone)) {
+      return json({ error: "Enter a valid phone number (e.g. +919876543210)." }, 400);
+    }
+    contacts[idx] = {
+      ...contacts[idx],
+      name: body.name !== undefined ? String(body.name).trim().slice(0, 80) || contacts[idx].name : contacts[idx].name,
+      phone: nextPhone,
+      relationship: body.relationship !== undefined ? String(body.relationship).trim().slice(0, 40) : contacts[idx].relationship,
+      notes: body.notes !== undefined ? String(body.notes).trim().slice(0, 1000) : contacts[idx].notes,
+      defaultAgendaId: body.defaultAgendaId !== undefined ? String(body.defaultAgendaId).trim() : contacts[idx].defaultAgendaId,
+      voiceOverride: body.voiceOverride !== undefined ? String(body.voiceOverride).trim() : contacts[idx].voiceOverride,
+      languageModeOverride:
+        body.languageModeOverride !== undefined
+          ? (body.languageModeOverride as Contact["languageModeOverride"])
+          : contacts[idx].languageModeOverride,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveContacts(env, contacts);
+    return json({ ok: true, contact: contacts[idx], contacts });
+  }
+
+  if (path.startsWith("/api/contacts/") && method === "DELETE") {
+    const id = decodeURIComponent(path.slice("/api/contacts/".length));
+    const next = (await getContacts(env)).filter((c) => c.id !== id);
+    await saveContacts(env, next);
+    return json({ ok: true, contacts: next });
+  }
+
   // Schedules CRUD
   if (path === "/api/schedules" && method === "POST") {
     const body = await readJson<Partial<CallSchedule>>(request);
@@ -515,6 +619,7 @@ async function handleApi(
       date: body.date || undefined,
       timezone: (body.timezone || settings.timezone || "Asia/Kolkata").trim(),
       agendaId: body.agendaId || settings.activeAgendaId,
+      contactId: body.contactId?.trim() || undefined,
       targetNumber: body.targetNumber?.trim() || undefined,
       extraContext: body.extraContext?.trim() || undefined,
       createdAt: now,
@@ -819,20 +924,22 @@ async function handleApi(
 
   // Backup Export / Import (excludes raw secrets for safety)
   if (path === "/api/backup" && method === "GET") {
-    const [settings, agendas, schedules, context, integrations] = await Promise.all([
+    const [settings, agendas, schedules, context, contacts, integrations] = await Promise.all([
       getSettings(env),
       getAgendas(env),
       getSchedules(env),
       getContextItems(env),
+      getContacts(env),
       getIntegrations(env),
     ]);
     return json({
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       settings,
       agendas,
       schedules,
       context,
+      contacts,
       integrations: sanitizeIntegrationsForClient(integrations),
     });
   }
@@ -843,11 +950,13 @@ async function handleApi(
       agendas?: AgendaTemplate[];
       schedules?: CallSchedule[];
       context?: ContextItem[];
+      contacts?: Contact[];
     }>(request);
     if (body.settings) await saveSettings(env, body.settings);
     if (Array.isArray(body.agendas) && body.agendas.length > 0) await saveAgendas(env, body.agendas);
     if (Array.isArray(body.schedules)) await saveSchedules(env, body.schedules);
     if (Array.isArray(body.context)) await saveContextItems(env, body.context);
+    if (Array.isArray(body.contacts)) await saveContacts(env, body.contacts);
     return json({ ok: true });
   }
 

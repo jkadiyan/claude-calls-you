@@ -4,9 +4,12 @@ import {
   getAgendas,
   getCallLog,
   getCallMeta,
+  getContacts,
   getSettings,
+  normalizePhone,
   saveCallLog,
   saveCallMeta,
+  saveContacts,
 } from "./store";
 import {
   AgendaTemplate,
@@ -15,6 +18,7 @@ import {
   CallMeta,
   CallOverride,
   CallStatus,
+  Contact,
   Env,
   LanguageMode,
   PERSONA_PRESETS,
@@ -190,10 +194,13 @@ async function resolveAgendaAndMeta(
   settings: AppSettings,
   callSid: string,
   override?: CallOverride,
+  matchedContact?: Contact,
 ): Promise<CallMeta> {
   const agendas = await getAgendas(env);
+  const effectiveAgendaId =
+    override?.agendaId || matchedContact?.defaultAgendaId || settings.activeAgendaId;
   const picked: AgendaTemplate | undefined =
-    (override?.agendaId && agendas.find((a) => a.id === override.agendaId)) ||
+    (effectiveAgendaId && agendas.find((a) => a.id === effectiveAgendaId)) ||
     agendas.find((a) => a.id === settings.activeAgendaId) ||
     agendas[0];
 
@@ -206,16 +213,40 @@ async function resolveAgendaAndMeta(
   const greeting =
     override?.greeting?.trim() ||
     picked?.greetingOverride?.trim() ||
-    settings.openingGreetingPrompt;
-  const voice = override?.voice?.trim() || picked?.voiceOverride?.trim() || settings.ttsVoice;
+    (matchedContact
+      ? `(The phone call has just connected to ${matchedContact.name}${matchedContact.relationship ? ` (${matchedContact.relationship})` : ""}. Greet ${matchedContact.name} warmly by name and start.)`
+      : settings.openingGreetingPrompt);
+  const voice =
+    override?.voice?.trim() ||
+    matchedContact?.voiceOverride?.trim() ||
+    picked?.voiceOverride?.trim() ||
+    settings.ttsVoice;
   const language = override?.language?.trim() || settings.callLanguage;
   const languageMode: LanguageMode =
     override?.languageMode ||
+    (matchedContact?.languageModeOverride ? matchedContact.languageModeOverride : undefined) ||
     (picked?.languageModeOverride ? picked.languageModeOverride : settings.languageMode);
+
+  const contactContextParts: string[] = [];
+  if (matchedContact) {
+    contactContextParts.push(
+      `Recipient you are speaking with: ${matchedContact.name}` +
+        (matchedContact.relationship ? ` (${matchedContact.relationship})` : "") +
+        `.`,
+    );
+    if (matchedContact.notes.trim()) {
+      contactContextParts.push(`Notes about ${matchedContact.name}: ${matchedContact.notes.trim()}`);
+    }
+  }
+  if (override?.extraContext?.trim()) {
+    contactContextParts.push(override.extraContext.trim());
+  }
 
   return {
     callSid,
     source: override?.source || "manual",
+    contactId: matchedContact?.id || override?.contactId,
+    contactName: matchedContact?.name || override?.contactName,
     agendaId: picked?.id || "custom",
     agendaName: override?.agendaName || picked?.name || "Custom Call",
     mode,
@@ -227,8 +258,12 @@ async function resolveAgendaAndMeta(
     language,
     languageMode,
     model: settings.claudeModel || env.CLAUDE_MODEL || "claude-sonnet-5-5",
-    extraContext: override?.extraContext || "",
-    toNumber: override?.targetNumber?.trim() || settings.defaultTargetNumber || env.MY_PHONE_NUMBER,
+    extraContext: contactContextParts.join("\n"),
+    toNumber:
+      override?.targetNumber?.trim() ||
+      matchedContact?.phone ||
+      settings.defaultTargetNumber ||
+      env.MY_PHONE_NUMBER,
     fromNumber: env.TWILIO_FROM_NUMBER,
     startedAt: new Date().toISOString(),
   };
@@ -342,6 +377,8 @@ async function ensureCallLog(
   return {
     callSid: meta.callSid,
     source: meta.source,
+    contactId: meta.contactId,
+    contactName: meta.contactName,
     toNumber: meta.toNumber,
     fromNumber: meta.fromNumber,
     agendaId: meta.agendaId,
@@ -413,7 +450,7 @@ export async function placeCall(
   env: RuntimeEnv,
   override?: CallOverride,
   ctx?: ExecutionContext,
-): Promise<{ callSid: string; toNumber: string; agendaName: string }> {
+): Promise<{ callSid: string; toNumber: string; agendaName: string; contactName?: string }> {
   if (!env.TWILIO_API_KEY_SID || !env.TWILIO_API_KEY_SECRET) {
     throw new Error("Set TWILIO_API_KEY_SID and TWILIO_API_KEY_SECRET in the worker's variables.");
   }
@@ -421,10 +458,20 @@ export async function placeCall(
     throw new Error("WORKER_URL is not known yet. Open /admin once or set WORKER_URL.");
   }
 
-  const settings = await getSettings(env);
-  const toNumber =
-    override?.targetNumber?.trim() || settings.defaultTargetNumber || env.MY_PHONE_NUMBER;
-  if (!toNumber) throw new Error("MY_PHONE_NUMBER is not set.");
+  const [settings, contacts] = await Promise.all([getSettings(env), getContacts(env)]);
+  const matchedContact =
+    (override?.contactId && contacts.find((c) => c.id === override.contactId)) ||
+    (override?.targetNumber
+      ? contacts.find((c) => normalizePhone(c.phone) === normalizePhone(override.targetNumber || ""))
+      : undefined);
+
+  const rawTarget =
+    override?.targetNumber?.trim() ||
+    matchedContact?.phone ||
+    settings.defaultTargetNumber ||
+    env.MY_PHONE_NUMBER;
+  const toNumber = normalizePhone(rawTarget || "");
+  if (!toNumber) throw new Error("No target phone number set.");
 
   const form = new URLSearchParams({
     To: toNumber,
@@ -453,22 +500,37 @@ export async function placeCall(
   if (!res.ok) throw new Error(`Twilio refused the call (${res.status}): ${body}`);
   const callSid = (JSON.parse(body) as { sid: string }).sid;
 
-  const meta = await resolveAgendaAndMeta(env, settings, callSid, {
-    ...override,
-    targetNumber: toNumber,
-  });
+  const meta = await resolveAgendaAndMeta(
+    env,
+    settings,
+    callSid,
+    { ...override, targetNumber: toNumber },
+    matchedContact,
+  );
   const log = await ensureCallLog(env, meta);
   log.status = "initiated";
 
-  await Promise.all([
+  const writes: Promise<unknown>[] = [
     saveCallMeta(env, meta, settings.historyTtlSeconds),
     saveCallLog(env, log, settings.logRetentionDays),
-  ]);
+  ];
+  if (matchedContact) {
+    matchedContact.callCount = (matchedContact.callCount || 0) + 1;
+    matchedContact.lastCalledAt = new Date().toISOString();
+    matchedContact.updatedAt = matchedContact.lastCalledAt;
+    writes.push(saveContacts(env, contacts));
+  }
+  await Promise.all(writes);
 
   const startEvt = emitEvent(env, "call.started", { call: log }, log);
   if (ctx) ctx.waitUntil(startEvt);
 
-  return { callSid, toNumber, agendaName: meta.agendaName };
+  return {
+    callSid,
+    toNumber,
+    agendaName: meta.agendaName,
+    contactName: matchedContact?.name,
+  };
 }
 
 export async function handleVoiceStart(

@@ -98,6 +98,7 @@ export interface CallSchedule {
   date?: string; // YYYY-MM-DD (for once)
   timezone: string;
   agendaId: string;
+  contactId?: string;
   targetNumber?: string;
   extraContext?: string;
   lastRunAt?: string;
@@ -250,6 +251,8 @@ export type CallStatus =
 export interface CallLog {
   callSid: string;
   source: string;
+  contactId?: string;
+  contactName?: string;
   toNumber: string;
   fromNumber: string;
   agendaId: string;
@@ -282,6 +285,8 @@ export interface CallOverride {
   languageMode?: LanguageMode;
   extraContext?: string;
   source?: string;
+  contactId?: string;
+  contactName?: string;
   targetNumber?: string;
   scheduleId?: string;
 }
@@ -289,6 +294,8 @@ export interface CallOverride {
 export interface CallMeta {
   callSid: string;
   source: string;
+  contactId?: string;
+  contactName?: string;
   agendaId: string;
   agendaName: string;
   mode: AgendaMode;
@@ -344,6 +351,21 @@ export interface AuthSession {
   isTokenOwner?: boolean;
   createdAt: string;
   expiresAt: string;
+}
+
+export interface Contact {
+  id: string;
+  name: string;
+  phone: string;
+  relationship: string;
+  notes: string;
+  defaultAgendaId: string;
+  voiceOverride: string;
+  languageModeOverride: "" | LanguageMode;
+  callCount: number;
+  lastCalledAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export const PERSONA_PRESETS: Record<string, string> = {

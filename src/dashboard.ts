@@ -289,6 +289,7 @@ export function renderDashboardPage(): string {
       <div class="nav-group">Control</div>
       <button class="nav-btn active" data-view="overview"><span class="ico">&#9673;</span>Overview</button>
       <button class="nav-btn" data-view="agendas"><span class="ico">&#9776;</span>Agendas &amp; Checklists<span class="nav-badge" id="navAgendaCount">0</span></button>
+      <button class="nav-btn" data-view="contacts"><span class="ico">&#128222;</span>Contacts<span class="nav-badge" id="navContactCount">0</span></button>
       <button class="nav-btn" data-view="schedules"><span class="ico">&#9200;</span>Call Scheduler<span class="nav-badge" id="navSchedCount">0</span></button>
       <button class="nav-btn" data-view="voice"><span class="ico">&#9881;</span>Voice, Language &amp; AI</button>
 
@@ -363,13 +364,23 @@ export function renderDashboardPage(): string {
             </div>
             <div class="grid g-2">
               <div class="field">
+                <label>Call Recipient</label>
+                <select id="qcContact" onchange="onQcContactChange()"></select>
+              </div>
+              <div class="field">
                 <label>Agenda / Checklist</label>
                 <select id="qcAgenda"></select>
+              </div>
+            </div>
+            <div class="grid g-2">
+              <div class="field" id="qcCustomPhoneWrap" style="display:none">
+                <label>Custom Phone Number</label>
+                <input type="text" id="qcCustomPhone" placeholder="+919876543210" />
               </div>
               <div class="field">
                 <label>Voice Override (optional)</label>
                 <select id="qcVoice">
-                  <option value="">Use default voice</option>
+                  <option value="">Use default / contact voice</option>
                   <option value="Polly.Kajal-Neural">Polly.Kajal-Neural (Hinglish)</option>
                   <option value="Polly.Aditi">Polly.Aditi (Hindi/EN)</option>
                   <option value="Polly.Raveena">Polly.Raveena (Indian EN)</option>
@@ -518,6 +529,77 @@ export function renderDashboardPage(): string {
         </div>
       </section>
 
+      <!-- CONTACTS DIRECTORY -->
+      <section class="view" id="view-contacts">
+        <div class="grid g-main-side">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">Saved Contacts</h3>
+                <p class="card-sub">Claude greets each contact personally using their notes, preferred agenda &amp; voice</p>
+              </div>
+              <button class="btn btn-green btn-sm" onclick="openBatchCallModal()">&#9742; Batch Call Selected</button>
+            </div>
+            <div class="row-between mb">
+              <input type="text" id="cntSearch" placeholder="Search name, phone, tag..." oninput="renderContacts()" style="max-width:300px" />
+              <label class="switch" style="font-size:12px"><input type="checkbox" id="cntSelectAll" onchange="toggleSelectAllContacts(this.checked)" /> Select all</label>
+            </div>
+            <div id="contactsList"></div>
+            <div style="margin-top:12px;font-size:11.5px;color:var(--dim)">
+              Note: On a Twilio free trial, every recipient number must be verified under <strong>Twilio → Verified Caller IDs</strong>. Upgrade Twilio to Pay-As-You-Go to call any Indian number without verification.
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title" id="cntFormTitle">Add Contact</h3>
+                <p class="card-sub">Save phone numbers with custom context for personalized calls</p>
+              </div>
+              <button class="btn btn-sm" id="cntCancelEditBtn" style="display:none" onclick="resetContactForm()">Cancel</button>
+            </div>
+            <div class="field">
+              <label>Name</label>
+              <input type="text" id="cntName" placeholder="e.g. Rahul Sharma" />
+            </div>
+            <div class="grid g-2">
+              <div class="field">
+                <label>Phone Number</label>
+                <input type="text" id="cntPhone" placeholder="+919876543210" />
+              </div>
+              <div class="field">
+                <label>Role / Tag</label>
+                <input type="text" id="cntRel" placeholder="e.g. Client, Team, Family" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Default Agenda</label>
+              <select id="cntAgenda"></select>
+            </div>
+            <div class="grid g-2">
+              <div class="field">
+                <label>Voice Override</label>
+                <input type="text" id="cntVoice" placeholder="Default voice" />
+              </div>
+              <div class="field">
+                <label>Language Mode</label>
+                <select id="cntLangMode">
+                  <option value="">Default mode</option>
+                  <option value="hinglish">Hinglish</option>
+                  <option value="hindi">Hindi only</option>
+                  <option value="english">English only</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label>Personal Notes for Claude (auto-injected)</label>
+              <textarea id="cntNotes" placeholder="e.g. Discuss Monday website launch and ask if he needs help with payment gateway..."></textarea>
+            </div>
+            <button class="btn btn-primary" style="width:100%" id="cntSaveBtn" onclick="saveContact()">+ Save Contact</button>
+          </div>
+        </div>
+      </section>
+
       <!-- SCHEDULES -->
       <section class="view" id="view-schedules">
         <div class="card mb">
@@ -562,13 +644,17 @@ export function renderDashboardPage(): string {
               <select id="scAgenda"></select>
             </div>
             <div class="field">
-              <label>Target Phone (optional)</label>
-              <input type="text" id="scPhone" placeholder="Default MY_PHONE_NUMBER" />
+              <label>Recipient Contact</label>
+              <select id="scContact"></select>
             </div>
             <div class="field">
-              <label>Extra Context (optional)</label>
-              <input type="text" id="scContext" placeholder="e.g. Ask about YouTube upload" />
+              <label>Custom Phone Override (optional)</label>
+              <input type="text" id="scPhone" placeholder="Or leave blank for contact/default" />
             </div>
+          </div>
+          <div class="field">
+            <label>Extra Context (optional)</label>
+            <input type="text" id="scContext" placeholder="e.g. Ask about YouTube upload" />
           </div>
           <div class="row-between">
             <label class="switch"><input type="checkbox" id="scEnabled" checked /> Enabled immediately</label>
@@ -1135,6 +1221,9 @@ var STATE = {
   integrations: null,
   calls: [],
   context: [],
+  contacts: [],
+  editingContactId: null,
+  selectedContactIds: [],
   users: [],
   currentUser: null,
   youtubeSnapshot: null,
@@ -1146,6 +1235,7 @@ var STATE = {
 var VIEW_META = {
   overview: ['Overview', 'Monitor calls, switch agendas, and control your ecosystem'],
   agendas: ['Agendas & Checklists', 'Create multiple reusable call scripts and checklists'],
+  contacts: ['Contacts Directory', 'Save multiple phone numbers with personalized AI context & batch calling'],
   schedules: ['Call Scheduler', 'Timezone-aware recurring and one-time automatic calls'],
   voice: ['Voice, Language & AI', 'Live tuning for TTS, Deepgram STT, Claude model, and persona'],
   history: ['Call History & Transcripts', 'Review conversations, agenda progress, and AI summaries'],
@@ -1292,6 +1382,7 @@ async function refreshAll() {
     STATE.integrations = boot.integrations;
     STATE.calls = boot.calls;
     STATE.context = boot.context;
+    STATE.contacts = boot.contacts || [];
     STATE.users = boot.users || [];
     STATE.currentUser = boot.currentUser || null;
     STATE.youtubeSnapshot = boot.youtubeSnapshot;
@@ -1307,6 +1398,7 @@ async function refreshAll() {
 
 function renderAll() {
   document.getElementById('navAgendaCount').textContent = STATE.agendas.length;
+  document.getElementById('navContactCount').textContent = STATE.contacts.length;
   document.getElementById('navSchedCount').textContent = STATE.schedules.filter(function(s){ return s.enabled; }).length;
   document.getElementById('navCallCount').textContent = STATE.calls.length;
   document.getElementById('navCtxCount').textContent = STATE.context.filter(function(c){ return c.enabled; }).length;
@@ -1326,6 +1418,7 @@ function renderAll() {
   renderOverview();
   renderAgendaList();
   renderAgendaEditor();
+  renderContacts();
   renderScheduleFormSelects();
   renderSchedules();
   renderVoiceSettings();
@@ -1360,13 +1453,25 @@ function renderOverview() {
   document.getElementById('stEco').textContent = ecoCount;
   document.getElementById('stCtxFoot').textContent = STATE.context.filter(function(c){ return c.enabled; }).length + ' active context notes';
 
+  var qcCnt = document.getElementById('qcContact');
+  var prevQcCnt = qcCnt.value;
+  qcCnt.innerHTML =
+    '<option value="">Default (' + esc(STATE.settings.defaultTargetNumber || 'MY_PHONE_NUMBER') + ')</option>' +
+    STATE.contacts.map(function(c){
+      return '<option value="' + esc(c.id) + '">' + esc(c.name) + ' · ' + esc(c.phone) + (c.relationship ? ' (' + esc(c.relationship) + ')' : '') + '</option>';
+    }).join('') +
+    '<option value="__custom__">+ Custom phone number...</option>';
+  if (prevQcCnt && Array.from(qcCnt.options).some(function(o){ return o.value === prevQcCnt; })) {
+    qcCnt.value = prevQcCnt;
+  }
+  onQcContactChange();
+
   var qcSel = document.getElementById('qcAgenda');
   qcSel.innerHTML = STATE.agendas.map(function(a){
     return '<option value="' + esc(a.id) + '"' + (a.id === STATE.settings.activeAgendaId ? ' selected' : '') + '>' + esc(a.name) + (a.id === STATE.settings.activeAgendaId ? ' (Default)' : '') + '</option>';
   }).join('');
   var activeAg = STATE.agendas.find(function(a){ return a.id === STATE.settings.activeAgendaId; });
   document.getElementById('ovActiveBadge').textContent = activeAg ? activeAg.name : 'Default';
-  document.getElementById('qcTargetInfo').textContent = 'Target: ' + (STATE.settings.defaultTargetNumber || 'MY_PHONE_NUMBER');
 
   var ecoRows = [
     ['n8n Automation', ig.n8n.enabled && ig.n8n.webhookUrl, ig.n8n.lastFiredAt ? 'Last: ' + fmtDate(ig.n8n.lastFiredAt) : 'Ready'],
@@ -1411,19 +1516,40 @@ function renderOverview() {
   }
 }
 
+function onQcContactChange() {
+  var val = document.getElementById('qcContact').value;
+  document.getElementById('qcCustomPhoneWrap').style.display = val === '__custom__' ? 'flex' : 'none';
+  if (val && val !== '__custom__') {
+    var c = STATE.contacts.find(function(x){ return x.id === val; });
+    if (c) {
+      document.getElementById('qcTargetInfo').textContent = 'Calling: ' + c.name + ' (' + c.phone + ')';
+      if (c.defaultAgendaId) document.getElementById('qcAgenda').value = c.defaultAgendaId;
+    }
+  } else if (val === '__custom__') {
+    document.getElementById('qcTargetInfo').textContent = 'One-off custom phone number';
+  } else {
+    document.getElementById('qcTargetInfo').textContent = 'Target: ' + (STATE.settings.defaultTargetNumber || 'MY_PHONE_NUMBER');
+  }
+}
+
 async function launchQuickCall() {
   var btn = document.getElementById('qcBtn');
+  var selVal = document.getElementById('qcContact').value;
+  var customPhone = document.getElementById('qcCustomPhone').value.trim();
+  if (selVal === '__custom__' && !customPhone) return toast('Enter a custom phone number', 'err');
   btn.disabled = true;
   btn.textContent = 'Calling...';
   try {
     var payload = {
+      contactId: (selVal && selVal !== '__custom__') ? selVal : undefined,
+      targetNumber: selVal === '__custom__' ? customPhone : undefined,
       agendaId: document.getElementById('qcAgenda').value,
       voice: document.getElementById('qcVoice').value || undefined,
       extraContext: document.getElementById('qcContext').value.trim() || undefined,
       source: 'dashboard'
     };
     var res = await api('/api/call', { method:'POST', body: JSON.stringify(payload) });
-    toast('Calling ' + res.toNumber + ' (' + res.callSid + ')');
+    toast('Calling ' + (res.contactName ? res.contactName + ' (' + res.toNumber + ')' : res.toNumber));
     setTimeout(refreshAll, 1500);
   } catch(e) {
     toast(e.message, 'err');
@@ -1607,12 +1733,192 @@ async function callWithSelectedAgenda() {
   } catch(e) { toast(e.message, 'err'); }
 }
 
+/* ---------- CONTACTS DIRECTORY ---------- */
+function renderContacts() {
+  var agSel = document.getElementById('cntAgenda');
+  if (agSel) {
+    var prev = agSel.value;
+    agSel.innerHTML = '<option value="">Use global default agenda</option>' +
+      STATE.agendas.map(function(a){ return '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>'; }).join('');
+    if (prev) agSel.value = prev;
+  }
+  var wrap = document.getElementById('contactsList');
+  if (!wrap) return;
+  var q = ((document.getElementById('cntSearch') && document.getElementById('cntSearch').value) || '').toLowerCase();
+  var filtered = STATE.contacts.filter(function(c){
+    if (!q) return true;
+    return (c.name + ' ' + c.phone + ' ' + (c.relationship || '') + ' ' + (c.notes || '')).toLowerCase().indexOf(q) >= 0;
+  });
+  if (!filtered.length) {
+    wrap.innerHTML = '<div class="empty">' + (STATE.contacts.length ? 'No contacts match your search.' : 'No contacts saved yet. Add your first contact on the right!') + '</div>';
+    return;
+  }
+  wrap.innerHTML = filtered.map(function(c){
+    var ag = STATE.agendas.find(function(a){ return a.id === c.defaultAgendaId; });
+    var checked = STATE.selectedContactIds.indexOf(c.id) >= 0;
+    return '<div class="list-item" style="cursor:default">' +
+      '<div class="row" style="align-items:flex-start;flex:1;min-width:0">' +
+        '<input type="checkbox" style="margin-top:4px" ' + (checked ? 'checked' : '') + ' onchange="toggleSelectContact(\\'' + esc(c.id) + '\\',this.checked)" />' +
+        '<div class="grow">' +
+          '<div class="row"><strong>' + esc(c.name) + '</strong>' +
+            (c.relationship ? '<span class="badge b-cyan">' + esc(c.relationship) + '</span>' : '') +
+            '<span class="badge b-muted">' + esc(c.phone) + '</span>' +
+          '</div>' +
+          '<div style="font-size:12px;color:var(--muted);margin-top:4px">' +
+            (ag ? 'Agenda: ' + esc(ag.name) + ' · ' : '') +
+            (c.callCount || 0) + ' calls' +
+            (c.lastCalledAt ? ' · Last: ' + esc(fmtDate(c.lastCalledAt)) : '') +
+          '</div>' +
+          (c.notes ? '<div style="font-size:12px;color:#cbd5e1;margin-top:4px">' + esc(c.notes.slice(0,140)) + '</div>' : '') +
+        '</div>' +
+      '</div>' +
+      '<div class="row">' +
+        '<button class="btn btn-sm btn-green" onclick="callContactNow(\\'' + esc(c.id) + '\\')">Call</button>' +
+        '<button class="btn btn-sm" onclick="editContact(\\'' + esc(c.id) + '\\')">Edit</button>' +
+        '<button class="btn btn-sm btn-danger" onclick="deleteContact(\\'' + esc(c.id) + '\\')">Delete</button>' +
+      '</div></div>';
+  }).join('');
+}
+
+function toggleSelectContact(id, checked) {
+  var pos = STATE.selectedContactIds.indexOf(id);
+  if (checked && pos < 0) STATE.selectedContactIds.push(id);
+  if (!checked && pos >= 0) STATE.selectedContactIds.splice(pos, 1);
+}
+
+function toggleSelectAllContacts(checked) {
+  STATE.selectedContactIds = checked ? STATE.contacts.map(function(c){ return c.id; }) : [];
+  renderContacts();
+}
+
+function editContact(id) {
+  var c = STATE.contacts.find(function(x){ return x.id === id; });
+  if (!c) return;
+  STATE.editingContactId = id;
+  document.getElementById('cntFormTitle').textContent = 'Edit Contact';
+  document.getElementById('cntSaveBtn').textContent = 'Update Contact';
+  document.getElementById('cntCancelEditBtn').style.display = 'inline-flex';
+  document.getElementById('cntName').value = c.name || '';
+  document.getElementById('cntPhone').value = c.phone || '';
+  document.getElementById('cntRel').value = c.relationship || '';
+  document.getElementById('cntAgenda').value = c.defaultAgendaId || '';
+  document.getElementById('cntVoice').value = c.voiceOverride || '';
+  document.getElementById('cntLangMode').value = c.languageModeOverride || '';
+  document.getElementById('cntNotes').value = c.notes || '';
+}
+
+function resetContactForm() {
+  STATE.editingContactId = null;
+  document.getElementById('cntFormTitle').textContent = 'Add Contact';
+  document.getElementById('cntSaveBtn').textContent = '+ Save Contact';
+  document.getElementById('cntCancelEditBtn').style.display = 'none';
+  document.getElementById('cntName').value = '';
+  document.getElementById('cntPhone').value = '';
+  document.getElementById('cntRel').value = '';
+  document.getElementById('cntAgenda').value = '';
+  document.getElementById('cntVoice').value = '';
+  document.getElementById('cntLangMode').value = '';
+  document.getElementById('cntNotes').value = '';
+}
+
+async function saveContact() {
+  var payload = {
+    name: document.getElementById('cntName').value.trim(),
+    phone: document.getElementById('cntPhone').value.trim(),
+    relationship: document.getElementById('cntRel').value.trim(),
+    defaultAgendaId: document.getElementById('cntAgenda').value,
+    voiceOverride: document.getElementById('cntVoice').value.trim(),
+    languageModeOverride: document.getElementById('cntLangMode').value,
+    notes: document.getElementById('cntNotes').value.trim()
+  };
+  if (!payload.name || !payload.phone) return toast('Enter both name and phone number', 'err');
+  try {
+    var isEdit = Boolean(STATE.editingContactId);
+    var res = await api(isEdit ? ('/api/contacts/' + encodeURIComponent(STATE.editingContactId)) : '/api/contacts', {
+      method: isEdit ? 'PUT' : 'POST',
+      body: JSON.stringify(payload)
+    });
+    STATE.contacts = res.contacts;
+    resetContactForm();
+    toast(isEdit ? 'Contact updated' : 'Contact added');
+    renderAll();
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+async function callContactNow(id) {
+  try {
+    var res = await api('/api/call', { method:'POST', body: JSON.stringify({ contactId: id, source:'dashboard-contact' }) });
+    toast('Calling ' + (res.contactName || res.toNumber) + ' (' + res.toNumber + ')');
+    setTimeout(refreshAll, 1500);
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+function deleteContact(id) {
+  var c = STATE.contacts.find(function(x){ return x.id === id; });
+  showConfirm({
+    title: 'Delete Contact',
+    message: 'Remove ' + (c ? c.name : 'this contact') + ' from your directory?',
+    okText: 'Delete Contact',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        var res = await api('/api/contacts/' + encodeURIComponent(id), { method:'DELETE' });
+        STATE.contacts = res.contacts;
+        STATE.selectedContactIds = STATE.selectedContactIds.filter(function(x){ return x !== id; });
+        if (STATE.editingContactId === id) resetContactForm();
+        toast('Contact deleted');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
+}
+
+function openBatchCallModal() {
+  if (!STATE.selectedContactIds.length) return toast('Select at least one contact checkbox first', 'err');
+  var names = STATE.selectedContactIds.map(function(id){
+    var c = STATE.contacts.find(function(x){ return x.id === id; });
+    return c ? c.name : id;
+  });
+  var agOpts = '<option value="">Use each contact default agenda</option>' +
+    STATE.agendas.map(function(a){ return '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>'; }).join('');
+  openModal({
+    title: 'Batch Call ' + names.length + ' Contact(s)',
+    message: 'Recipients: ' + names.join(', '),
+    bodyHtml:
+      '<div class="field"><label>Agenda Override (optional)</label><select id="mBatchAg">' + agOpts + '</select></div>' +
+      '<div class="field"><label>Extra Context for All Calls (optional)</label><textarea id="mBatchCtx" placeholder="e.g. Quick reminder about tomorrow meeting at 11 AM"></textarea></div>',
+    okText: 'Start Calls Now',
+    onConfirm: function() {
+      var agendaId = document.getElementById('mBatchAg').value || undefined;
+      var extraContext = document.getElementById('mBatchCtx').value.trim() || undefined;
+      api('/api/contacts/batch-call', {
+        method:'POST',
+        body: JSON.stringify({ contactIds: STATE.selectedContactIds.slice(), agendaId: agendaId, extraContext: extraContext })
+      }).then(function(res){
+        var okCount = res.results.filter(function(r){ return r.ok; }).length;
+        var failCount = res.results.length - okCount;
+        STATE.contacts = res.contacts || STATE.contacts;
+        STATE.selectedContactIds = [];
+        toast('Placed ' + okCount + ' call(s)' + (failCount ? (', ' + failCount + ' failed') : ''), failCount ? 'err' : 'ok');
+        refreshAll();
+      }).catch(function(e){ toast(e.message, 'err'); });
+    }
+  });
+}
+
 /* ---------- SCHEDULES ---------- */
 function renderScheduleFormSelects() {
   var sel = document.getElementById('scAgenda');
   sel.innerHTML = STATE.agendas.map(function(a){
     return '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>';
   }).join('');
+  var cSel = document.getElementById('scContact');
+  if (cSel) {
+    cSel.innerHTML = '<option value="">Default phone number</option>' +
+      STATE.contacts.map(function(c){
+        return '<option value="' + esc(c.id) + '">' + esc(c.name) + ' (' + esc(c.phone) + ')</option>';
+      }).join('');
+  }
   document.getElementById('scDaysPills').innerHTML = DAY_NAMES.map(function(d, idx){
     return '<button type="button" class="day-pill ' + (STATE.schedDays.indexOf(idx) >= 0 ? 'on' : '') + '" onclick="toggleSchedDay(' + idx + ')">' + d + '</button>';
   }).join('');
@@ -1638,6 +1944,7 @@ async function createSchedule() {
     days: STATE.schedDays.slice(),
     date: document.getElementById('scDate').value || undefined,
     agendaId: document.getElementById('scAgenda').value,
+    contactId: (document.getElementById('scContact') && document.getElementById('scContact').value) || undefined,
     targetNumber: document.getElementById('scPhone').value.trim() || undefined,
     extraContext: document.getElementById('scContext').value.trim() || undefined,
     timezone: STATE.settings.timezone || 'Asia/Kolkata',
@@ -1661,11 +1968,13 @@ function renderSchedules() {
   }
   wrap.innerHTML = STATE.schedules.map(function(s){
     var ag = STATE.agendas.find(function(a){ return a.id === s.agendaId; });
+    var cnt = s.contactId ? STATE.contacts.find(function(c){ return c.id === s.contactId; }) : null;
     var rep = s.repeat === 'custom' ? (s.days || []).map(function(d){ return DAY_NAMES[d]; }).join(', ')
       : (s.repeat === 'once' ? ('Once on ' + (s.date || '—')) : s.repeat);
     return '<div class="list-item" style="cursor:default">' +
       '<div class="grow">' +
-        '<div class="row"><strong>' + esc(s.name) + '</strong><span class="badge b-blue">' + esc(s.time) + ' ' + esc(s.timezone || 'IST') + '</span><span class="badge b-muted">' + esc(rep) + '</span></div>' +
+        '<div class="row"><strong>' + esc(s.name) + '</strong><span class="badge b-blue">' + esc(s.time) + ' ' + esc(s.timezone || 'IST') + '</span><span class="badge b-muted">' + esc(rep) + '</span>' +
+        (cnt ? '<span class="badge b-cyan">' + esc(cnt.name) + '</span>' : (s.targetNumber ? '<span class="badge b-muted">' + esc(s.targetNumber) + '</span>' : '')) + '</div>' +
         '<div style="font-size:12px;color:var(--muted);margin-top:5px">Agenda: ' + esc(ag ? ag.name : s.agendaId) +
           (s.lastRunAt ? ' · Last run: ' + esc(fmtDate(s.lastRunAt)) + ' (' + esc(s.lastStatus || 'ok') + ')' : ' · Never run yet') +
         '</div>' +
@@ -1692,7 +2001,7 @@ async function runScheduleNow(id) {
   var s = STATE.schedules.find(function(x){ return x.id === id; });
   if (!s) return;
   try {
-    var res = await api('/api/call', { method:'POST', body: JSON.stringify({ agendaId: s.agendaId, targetNumber: s.targetNumber, extraContext: s.extraContext, source:'schedule-test:' + s.name }) });
+    var res = await api('/api/call', { method:'POST', body: JSON.stringify({ contactId: s.contactId, agendaId: s.agendaId, targetNumber: s.targetNumber, extraContext: s.extraContext, source:'schedule-test:' + s.name }) });
     toast('Test call placed: ' + res.callSid);
     setTimeout(refreshAll, 1500);
   } catch(e) { toast(e.message, 'err'); }
@@ -1853,9 +2162,10 @@ function renderHistory() {
     return '<div class="card mb">' +
       '<div class="row-between mb">' +
         '<div><strong style="font-size:15px">' + esc(c.agendaName || 'Claude Call') + '</strong> ' +
+        (c.contactName ? '<span class="badge b-cyan">' + esc(c.contactName) + '</span> ' : '') +
         '<span class="badge ' + bCls + '">' + esc(c.status) + '</span>' +
         (c.agendaDone ? ' <span class="badge b-blue">' + esc(c.agendaDone) + '</span>' : '') +
-        '<div style="font-size:12px;color:var(--muted);margin-top:4px">' + esc(fmtDate(c.startedAt)) + ' · ' + esc(c.source) + ' · ' + (c.durationSec || 0) + 's · ' + (c.turnCount || 0) + ' turns · ' + esc(c.voice) + ' · <code>' + esc(c.callSid) + '</code></div></div>' +
+        '<div style="font-size:12px;color:var(--muted);margin-top:4px">' + esc(fmtDate(c.startedAt)) + ' · ' + esc(c.toNumber || '') + ' · ' + esc(c.source) + ' · ' + (c.durationSec || 0) + 's · ' + (c.turnCount || 0) + ' turns · ' + esc(c.voice) + ' · <code>' + esc(c.callSid) + '</code></div></div>' +
         '<div class="row">' +
           '<button class="btn btn-sm" onclick="summarizeCall(\\'' + esc(c.callSid) + '\\')">Summarize</button>' +
           '<button class="btn btn-sm btn-danger" onclick="removeCallLog(\\'' + esc(c.callSid) + '\\')">Delete</button>' +

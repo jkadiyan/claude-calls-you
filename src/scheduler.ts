@@ -134,6 +134,7 @@ export async function runDueSchedules(
     try {
       const { callSid } = await placeCallFn(env, {
         agendaId: sch.agendaId || settings.activeAgendaId,
+        contactId: sch.contactId || undefined,
         targetNumber: sch.targetNumber || undefined,
         extraContext: sch.extraContext || undefined,
         source: `schedule:${sch.name}`,
