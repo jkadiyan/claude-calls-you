@@ -51,11 +51,41 @@ Your phone rings. On a trial you'll hear a short Twilio message first and may ne
 
 ---
 
-## Optional: a call agenda
-To have Claude ask you specific things (one per line, in order), add a **Secret** named `CALL_AGENDA` to the worker. It replaces `CALL_PURPOSE`, stays out of git, and Claude answers only around what you say about each item. Delete the secret to go back to the general check-in.
+## 5. Admin Dashboard & Ecosystem Control Center
 
-## Optional: a daily call
-In `wrangler.toml`, remove the `#` from the two `[triggers]` lines (14:30 UTC = 8 PM India time). Also add the variable `WORKER_URL` = `https://claude-caller.<your-subdomain>.workers.dev`.
+Open your dashboard in any browser (desktop or mobile) and sign in with your `CALL_TOKEN`:
+
+```
+https://<your-worker>.workers.dev/admin
+```
+
+From `/admin` you can manage everything live (stored in Cloudflare KV — no redeploy needed):
+- **Agendas & Checklists** — create multiple templates, reorder checklist items, override voice/persona/language per template, and launch instant calls.
+- **Call Scheduler** — recurring (daily, weekdays, weekends, custom days) and one-time calls in your timezone (default `Asia/Kolkata`). Powered by the 5-minute heartbeat cron in `wrangler.toml`.
+- **Voice, Language & AI** — switch TTS voice (`Polly.Kajal-Neural`, `Polly.Aditi`, etc.), Deepgram STT model/language, Claude model & effort, greeting/fallback scripts, persona presets, barge-in timing, and retention TTLs.
+- **Call History & Transcripts** — searchable transcripts, agenda progress badges, auto-generated AI summaries & action items, and JSON export.
+- **Ecosystem Hub** — connect **n8n** (two-way webhooks + workflow JSON), **Telegram** (summaries & failure alerts), **WhatsApp** (Twilio / Meta Cloud API / n8n relay), **YouTube** (live channel stats & recent videos injected into calls), **Instagram** (webhook relay & briefing notes), and unlimited custom webhooks (Notion, Google Sheets, Slack, Discord, Zapier, Make).
+- **Live Context Feed** — push dynamic updates via `POST /api/context` (with rotatable `X-API-Key`) so Claude knows about unread DMs, comments, tasks, or metrics during calls.
+
+### External Trigger API (for n8n / Telegram / Zapier)
+Copy your rotatable `X-API-Key` from **API & Security** inside `/admin`:
+
+```bash
+# Place a call with custom context
+curl -X POST "https://<your-worker>.workers.dev/api/integrations/trigger" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <integrationKey>" \
+  -d '{"source":"n8n","extraContext":"Ask about tonight'\''s reel upload"}'
+
+# Push live context for upcoming calls
+curl -X POST "https://<your-worker>.workers.dev/api/context" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <integrationKey>" \
+  -d '{"source":"instagram","title":"Unread DMs","content":"3 brand inquiries waiting"}'
+```
+
+## Optional: a call agenda (env fallback)
+To have Claude ask you specific things (one per line, in order) before configuring `/admin`, add a **Secret** named `CALL_AGENDA` to the worker. Once deployed, it is imported automatically as your default template in `/admin`.
 
 ## Troubleshooting
 - **"Twilio refused the call"**: your number isn't verified, the India geo permission is off, `TWILIO_FROM_NUMBER` is wrong, or the API key SID/secret is wrong (a 401 error).

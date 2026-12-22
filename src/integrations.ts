@@ -1,0 +1,470 @@
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  getContextItems,
+  getIntegrations,
+  getSettings,
+  getYouTubeSnapshot,
+  hmacSha256Hex,
+  saveIntegrations,
+  saveYouTubeSnapshot,
+} from "./store";
+import {
+  CallEvent,
+  CallLog,
+  CallSummary,
+  Env,
+  IntegrationsConfig,
+  YouTubeSnapshot,
+  YouTubeVideo,
+} from "./types";
+
+function isValidHttpUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+export async function postWebhook(
+  url: string,
+  payload: unknown,
+  opts?: {
+    signingSecret?: string;
+    authHeaderName?: string;
+    authHeaderValue?: string;
+  },
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  if (!url || !isValidHttpUrl(url)) {
+    return { ok: false, status: 0, error: "Invalid webhook URL" };
+  }
+  const body = JSON.stringify(payload);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "User-Agent": "claude-calls-you/2.0",
+  };
+  if (opts?.signingSecret) {
+    headers["X-Claude-Signature"] = `sha256=${await hmacSha256Hex(opts.signingSecret, body)}`;
+  }
+  if (opts?.authHeaderName && opts?.authHeaderValue) {
+    headers[opts.authHeaderName] = opts.authHeaderValue;
+  }
+  try {
+    const res = await fetch(url, { method: "POST", headers, body });
+    if (!res.ok) {
+      const txt = (await res.text()).slice(0, 200);
+      return { ok: false, status: res.status, error: txt || `HTTP ${res.status}` };
+    }
+    return { ok: true, status: res.status };
+  } catch (err) {
+    return { ok: false, status: 0, error: String(err).slice(0, 200) };
+  }
+}
+
+export async function sendTelegramMessage(
+  cfg: IntegrationsConfig["telegram"],
+  text: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!cfg.botToken || !cfg.chatId) {
+    return { ok: false, error: "Bot token and Chat ID are required." };
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${cfg.botToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: cfg.chatId,
+        text: text.slice(0, 4000),
+        disable_web_page_preview: true,
+      }),
+    });
+    if (!res.ok) {
+      const body = (await res.text()).slice(0, 300);
+      return { ok: false, error: `Telegram ${res.status}: ${body}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err).slice(0, 200) };
+  }
+}
+
+function normalizeWhatsAppAddress(num: string): string {
+  const cleaned = num.trim();
+  if (!cleaned) return "";
+  return cleaned.startsWith("whatsapp:") ? cleaned : `whatsapp:${cleaned}`;
+}
+
+export async function sendWhatsAppMessage(
+  env: Env,
+  cfg: IntegrationsConfig["whatsapp"],
+  text: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const bodyText = text.slice(0, 1500);
+  if (cfg.provider === "n8n") {
+    if (!cfg.n8nWebhookUrl) return { ok: false, error: "WhatsApp n8n webhook URL missing." };
+    const r = await postWebhook(cfg.n8nWebhookUrl, {
+      channel: "whatsapp",
+      to: cfg.toNumber,
+      message: bodyText,
+      timestamp: new Date().toISOString(),
+    });
+    return r.ok ? { ok: true } : { ok: false, error: r.error || `HTTP ${r.status}` };
+  }
+
+  if (cfg.provider === "meta") {
+    if (!cfg.metaPhoneNumberId || !cfg.metaAccessToken || !cfg.toNumber) {
+      return { ok: false, error: "Meta Phone Number ID, Access Token, and To number required." };
+    }
+    const toDigits = cfg.toNumber.replace(/[^\d]/g, "");
+    try {
+      const res = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.metaPhoneNumberId)}/messages`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cfg.metaAccessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            messaging_product: "whatsapp",
+            to: toDigits,
+            type: "text",
+            text: { body: bodyText },
+          }),
+        },
+      );
+      if (!res.ok) {
+        return { ok: false, error: `Meta ${res.status}: ${(await res.text()).slice(0, 250)}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err).slice(0, 200) };
+    }
+  }
+
+  // Default: Twilio WhatsApp (reuses existing restricted Twilio key — needs WhatsApp/Messaging permission)
+  const from = normalizeWhatsAppAddress(cfg.twilioFrom);
+  const to = normalizeWhatsAppAddress(cfg.toNumber || env.MY_PHONE_NUMBER);
+  if (!from || !to) return { ok: false, error: "Twilio WhatsApp From and To numbers required." };
+  try {
+    const form = new URLSearchParams({ From: from, To: to, Body: bodyText });
+    const res = await fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/Messages.json`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Basic " + btoa(`${env.TWILIO_API_KEY_SID}:${env.TWILIO_API_KEY_SECRET}`),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: form,
+      },
+    );
+    if (!res.ok) {
+      return { ok: false, error: `Twilio WhatsApp ${res.status}: ${(await res.text()).slice(0, 250)}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err).slice(0, 200) };
+  }
+}
+
+export async function fetchYouTubeStats(env: Env): Promise<{
+  ok: boolean;
+  snapshot?: YouTubeSnapshot;
+  error?: string;
+}> {
+  const cfg = await getIntegrations(env);
+  const yt = cfg.youtube;
+  if (!yt.apiKey) {
+    return { ok: false, error: "Add a YouTube Data API v3 key to sync live channel stats." };
+  }
+  const channelParam = yt.channelId
+    ? `id=${encodeURIComponent(yt.channelId.trim())}`
+    : yt.channelHandle
+      ? `forHandle=${encodeURIComponent(yt.channelHandle.trim().replace(/^@/, ""))}`
+      : "";
+  if (!channelParam) {
+    return { ok: false, error: "Add a Channel ID (UC...) or Handle (@name)." };
+  }
+
+  try {
+    const chUrl = `https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&${channelParam}&key=${encodeURIComponent(yt.apiKey)}`;
+    const chRes = await fetch(chUrl);
+    if (!chRes.ok) {
+      const msg = `YouTube API ${chRes.status}: ${(await chRes.text()).slice(0, 200)}`;
+      yt.lastError = msg;
+      await saveIntegrations(env, cfg);
+      return { ok: false, error: msg };
+    }
+    const chData = (await chRes.json()) as {
+      items?: Array<{
+        id: string;
+        snippet?: { title?: string };
+        statistics?: { subscriberCount?: string; viewCount?: string; videoCount?: string };
+        contentDetails?: { relatedPlaylists?: { uploads?: string } };
+      }>;
+    };
+    const ch = chData.items?.[0];
+    if (!ch) {
+      yt.lastError = "Channel not found.";
+      await saveIntegrations(env, cfg);
+      return { ok: false, error: "Channel not found." };
+    }
+
+    const recentVideos: YouTubeVideo[] = [];
+    const uploadsId = ch.contentDetails?.relatedPlaylists?.uploads;
+    if (uploadsId) {
+      const plUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=5&playlistId=${encodeURIComponent(uploadsId)}&key=${encodeURIComponent(yt.apiKey)}`;
+      const plRes = await fetch(plUrl);
+      if (plRes.ok) {
+        const plData = (await plRes.json()) as {
+          items?: Array<{
+            snippet?: {
+              title?: string;
+              publishedAt?: string;
+              resourceId?: { videoId?: string };
+            };
+          }>;
+        };
+        const ids = (plData.items || [])
+          .map((i) => i.snippet?.resourceId?.videoId)
+          .filter((x): x is string => Boolean(x));
+
+        const statsMap = new Map<
+          string,
+          { viewCount?: string; likeCount?: string; commentCount?: string }
+        >();
+        if (ids.length > 0) {
+          const vsUrl = `https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${encodeURIComponent(ids.join(","))}&key=${encodeURIComponent(yt.apiKey)}`;
+          const vsRes = await fetch(vsUrl);
+          if (vsRes.ok) {
+            const vsData = (await vsRes.json()) as {
+              items?: Array<{
+                id: string;
+                statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
+              }>;
+            };
+            for (const v of vsData.items || []) statsMap.set(v.id, v.statistics || {});
+          }
+        }
+
+        for (const item of plData.items || []) {
+          const vid = item.snippet?.resourceId?.videoId;
+          if (!vid) continue;
+          const st = statsMap.get(vid);
+          recentVideos.push({
+            id: vid,
+            title: item.snippet?.title || "Untitled",
+            publishedAt: item.snippet?.publishedAt || "",
+            views: st?.viewCount ? Number(st.viewCount) : undefined,
+            likes: st?.likeCount ? Number(st.likeCount) : undefined,
+            comments: st?.commentCount ? Number(st.commentCount) : undefined,
+            url: `https://youtube.com/watch?v=${vid}`,
+          });
+        }
+      }
+    }
+
+    const snapshot: YouTubeSnapshot = {
+      channelTitle: ch.snippet?.title || "YouTube Channel",
+      channelId: ch.id,
+      subscribers: ch.statistics?.subscriberCount ? Number(ch.statistics.subscriberCount) : undefined,
+      totalViews: ch.statistics?.viewCount ? Number(ch.statistics.viewCount) : undefined,
+      videoCount: ch.statistics?.videoCount ? Number(ch.statistics.videoCount) : undefined,
+      recentVideos,
+      fetchedAt: new Date().toISOString(),
+    };
+
+    await saveYouTubeSnapshot(env, snapshot);
+    yt.lastSyncedAt = snapshot.fetchedAt;
+    yt.lastError = "";
+    await saveIntegrations(env, cfg);
+
+    return { ok: true, snapshot };
+  } catch (err) {
+    const msg = String(err).slice(0, 200);
+    yt.lastError = msg;
+    await saveIntegrations(env, cfg);
+    return { ok: false, error: msg };
+  }
+}
+
+export async function buildLiveContextBlock(env: Env, extraContext?: string): Promise<string> {
+  const [settings, cfg, items, ytSnap] = await Promise.all([
+    getSettings(env),
+    getIntegrations(env),
+    getContextItems(env),
+    getYouTubeSnapshot(env),
+  ]);
+
+  const sections: string[] = [];
+
+  if (extraContext?.trim()) {
+    sections.push(`Call-specific context:\n${extraContext.trim()}`);
+  }
+
+  if (settings.injectLiveContext) {
+    const active = items.filter((i) => i.enabled);
+    if (active.length > 0) {
+      active.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+      const lines = active.slice(0, 12).map((i) => `- [${i.source}] ${i.title}: ${i.content}`);
+      sections.push(`Live ecosystem updates:\n${lines.join("\n")}`);
+    }
+  }
+
+  if (cfg.instagram.enabled && cfg.instagram.includeInContext && cfg.instagram.accountNotes.trim()) {
+    sections.push(
+      `Instagram (@${cfg.instagram.handle.replace(/^@/, "") || "account"}) notes:\n${cfg.instagram.accountNotes.trim()}`,
+    );
+  }
+
+  if (settings.injectYouTubeStats && cfg.youtube.enabled && cfg.youtube.includeInContext && ytSnap) {
+    const latest = ytSnap.recentVideos
+      .slice(0, 3)
+      .map((v) => `"${v.title}" (${v.views ?? "?"} views, ${v.comments ?? "?"} comments)`)
+      .join("; ");
+    sections.push(
+      `YouTube (${ytSnap.channelTitle}): ${ytSnap.subscribers ?? "?"} subscribers, ${ytSnap.totalViews ?? "?"} total views, ${ytSnap.videoCount ?? "?"} videos.` +
+        (latest ? ` Latest videos: ${latest}.` : ""),
+    );
+  }
+
+  return sections.join("\n\n");
+}
+
+export async function generateCallSummary(env: Env, log: CallLog): Promise<CallSummary | null> {
+  if (!log.transcript || log.transcript.length === 0) return null;
+  const settings = await getSettings(env);
+  const transcriptText = log.transcript
+    .map((t) => `${t.role === "assistant" ? settings.assistantName : "User"}: ${t.text}`)
+    .join("\n");
+
+  const client = new Anthropic({
+    apiKey: env.ANTHROPIC_API_KEY,
+    timeout: 15_000,
+    maxRetries: 0,
+  });
+
+  try {
+    const res = await client.messages.create({
+      model: settings.claudeModel || env.CLAUDE_MODEL || "claude-sonnet-5-5",
+      max_tokens: 600,
+      thinking: { type: "between_tools" },
+      output_config: { effort: "low" },
+      system:
+        'Summarize this phone call transcript concisely in English (preserving important Hindi/Hinglish proper nouns). Return ONLY valid JSON with keys: {"summary": "2-3 sentence summary", "actionItems": ["short item"], "sentiment": "positive|neutral|stressed|productive"}',
+      messages: [{ role: "user", content: transcriptText }],
+    });
+    const raw = res.content
+      .filter((b): b is Anthropic.TextBlock => b.type === "text")
+      .map((b) => b.text)
+      .join("")
+      .trim();
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+    const parsed = JSON.parse(jsonMatch[0]) as {
+      summary?: string;
+      actionItems?: string[];
+      sentiment?: string;
+    };
+    return {
+      summary: (parsed.summary || "").trim() || "Call completed.",
+      actionItems: Array.isArray(parsed.actionItems)
+        ? parsed.actionItems.map((x) => String(x).trim()).filter(Boolean)
+        : [],
+      sentiment: (parsed.sentiment || "neutral").trim(),
+      generatedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    console.error("Summary generation failed:", err);
+    return null;
+  }
+}
+
+export function formatCallNotificationText(log: CallLog): string {
+  const lines: string[] = [
+    `📞 Call Summary — ${log.agendaName || "Claude Call"}`,
+    `Status: ${log.status} | Turns: ${log.turnCount}` +
+      (log.durationSec ? ` | Duration: ${log.durationSec}s` : "") +
+      (log.source ? ` | Source: ${log.source}` : ""),
+  ];
+  if (log.agendaDone) lines.push(`Agenda Done: ${log.agendaDone}`);
+  if (log.summary) {
+    lines.push("", log.summary.summary);
+    if (log.summary.actionItems.length > 0) {
+      lines.push("", "Action Items:");
+      for (const item of log.summary.actionItems) lines.push(`• ${item}`);
+    }
+  } else if (log.error) {
+    lines.push("", `Error: ${log.error}`);
+  }
+  return lines.join("\n");
+}
+
+export async function emitEvent(
+  env: Env,
+  event: CallEvent,
+  payload: Record<string, unknown>,
+  log?: CallLog,
+): Promise<void> {
+  const cfg = await getIntegrations(env);
+  let dirty = false;
+  const envelope = {
+    event,
+    timestamp: new Date().toISOString(),
+    ...payload,
+  };
+
+  // Primary n8n webhook
+  if (cfg.n8n.enabled && cfg.n8n.webhookUrl && cfg.n8n.events.includes(event)) {
+    const r = await postWebhook(cfg.n8n.webhookUrl, envelope, {
+      signingSecret: cfg.n8n.signingSecret,
+      authHeaderName: cfg.n8n.authHeaderName,
+      authHeaderValue: cfg.n8n.authHeaderValue,
+    });
+    cfg.n8n.lastFiredAt = envelope.timestamp;
+    cfg.n8n.lastStatus = r.status;
+    cfg.n8n.lastError = r.ok ? "" : r.error || `HTTP ${r.status}`;
+    dirty = true;
+  }
+
+  // Custom / ecosystem webhooks
+  for (const wh of cfg.webhooks) {
+    if (!wh.enabled || !wh.url || !wh.events.includes(event)) continue;
+    const r = await postWebhook(wh.url, envelope, {
+      signingSecret: wh.signingSecret,
+      authHeaderName: wh.authHeaderName,
+      authHeaderValue: wh.authHeaderValue,
+    });
+    wh.lastFiredAt = envelope.timestamp;
+    wh.lastStatus = r.status;
+    wh.lastError = r.ok ? "" : r.error || `HTTP ${r.status}`;
+    dirty = true;
+  }
+
+  // Telegram summary/failure alerts
+  if (cfg.telegram.enabled && cfg.telegram.botToken && cfg.telegram.chatId && log) {
+    const shouldSend =
+      (event === "call.summary" && cfg.telegram.sendSummary) ||
+      (event === "call.failed" && cfg.telegram.sendFailures);
+    if (shouldSend) {
+      const r = await sendTelegramMessage(cfg.telegram, formatCallNotificationText(log));
+      cfg.telegram.lastSentAt = envelope.timestamp;
+      cfg.telegram.lastError = r.ok ? "" : r.error || "Send failed";
+      dirty = true;
+    }
+  }
+
+  // WhatsApp summary
+  if (cfg.whatsapp.enabled && cfg.whatsapp.sendSummary && log && event === "call.summary") {
+    const r = await sendWhatsAppMessage(env, cfg.whatsapp, formatCallNotificationText(log));
+    cfg.whatsapp.lastSentAt = envelope.timestamp;
+    cfg.whatsapp.lastError = r.ok ? "" : r.error || "Send failed";
+    dirty = true;
+  }
+
+  if (dirty) {
+    await saveIntegrations(env, cfg);
+  }
+}

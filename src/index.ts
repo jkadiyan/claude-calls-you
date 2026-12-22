@@ -1,358 +1,741 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { renderDashboardPage, renderLoginPage } from "./dashboard";
+import {
+  emitEvent,
+  fetchYouTubeStats,
+  generateCallSummary,
+  postWebhook,
+  sendTelegramMessage,
+  sendWhatsAppMessage,
+} from "./integrations";
+import { runDueSchedules } from "./scheduler";
+import {
+  buildRuntimeEnv,
+  deleteCallLog,
+  ensureWorkerUrlSaved,
+  getAgendas,
+  getCallLog,
+  getContextItems,
+  getIntegrations,
+  getSchedules,
+  getSettings,
+  getYouTubeSnapshot,
+  listCallLogs,
+  randomToken,
+  resolveSecretUpdate,
+  safeEqual,
+  sanitizeIntegrationsForClient,
+  saveAgendas,
+  saveCallLog,
+  saveContextItems,
+  saveIntegrations,
+  saveSchedules,
+  saveSettings,
+  sessionKey,
+  uid,
+} from "./store";
+import {
+  AgendaTemplate,
+  CallEvent,
+  CallOverride,
+  CallSchedule,
+  ContextItem,
+  Env,
+  IntegrationsConfig,
+  RuntimeEnv,
+} from "./types";
+import {
+  handleStatusCallback,
+  handleVoiceRespond,
+  handleVoiceStart,
+  placeCall,
+} from "./voice";
 
-interface Env {
-  CALLS: KVNamespace;
-  ANTHROPIC_API_KEY: string;
-  TWILIO_ACCOUNT_SID: string;
-  TWILIO_API_KEY_SID: string; // SK..., used to place calls
-  TWILIO_API_KEY_SECRET: string;
-  TWILIO_FROM_NUMBER: string;
-  MY_PHONE_NUMBER: string;
-  WORKER_URL: string;
-  CALL_TOKEN: string;
-  WEBHOOK_KEY: string; // derived from CALL_TOKEN at runtime, never configured
-  CLAUDE_MODEL: string;
-  CALL_LANGUAGE: string; // text-to-speech language
-  SPEECH_MODEL?: string; // speech-to-text model for <Gather>, e.g. deepgram_nova-3
-  SPEECH_LANGUAGE?: string; // speech-to-text language; "multi" = code-switching (Hindi + English)
-  CALL_PURPOSE: string;
-  CALL_AGENDA?: string; // optional, set as a secret: items to go through on the call
-  TTS_VOICE: string;
-}
+const SESSION_COOKIE = "ccy_session";
 
-type History = Anthropic.MessageParam[];
-
-const END_MARKER = "[END_CALL]";
-// Hidden per-turn agenda checklist; kept in history, stripped before speech.
-const STATE_TAG_OPEN = "<<";
-const STATE_TAG_CLOSE = ">>";
-const STATE_TAG_RE = /<<[^>]*>>/g;
-const HISTORY_TTL_SECONDS = 3600;
-
-function agendaRules(agenda: string): string[] {
-  return [
-    "You are the user's personal assistant, calling to check in on the items below. Treat it as a demo of a capable assistant: act as if you already know the context behind each item and will take care of the task yourself.",
-    "Agenda items:",
-    agenda.trim(),
-    "How to run the call:",
-    "- Ask the items in the order listed by default, but the user may answer any item at any time, in any order, even before you ask it. Whenever anything they say answers ANY agenda item, that item is answered right then: confirm specifically what you will do with it in the same reply and never ask that item again. Never say you will come back to it later.",
-    "- Before every reply, read the whole conversation and work out which items are already answered (fully or enough to act on) or skipped. Only ever ask about an item that is still open. If every item is answered, recap and end the call.",
-    `- Keep a checklist: end every reply with ${STATE_TAG_OPEN}done=N,N${STATE_TAG_CLOSE} listing the numbers of the items that are answered or skipped so far (empty if none, for example ${STATE_TAG_OPEN}done=${STATE_TAG_CLOSE}). This tag is never read aloud. Trust it next turn and update it whenever the user answers something.`,
-    "- Your first turn is one short greeting sentence followed immediately by the complete first question, in the same turn. Do not ask for permission to start and do not pause between the greeting and the question.",
-    "- Always ask each question completely, in full, in a single turn.",
-    "- The user can interrupt you while you are speaking. When they do, their message arrives with a note saying roughly how much of your last reply they heard. Their words are a reply to the part they heard, not to anything after it. If they cut in before hearing the question, respond naturally to what they did hear, then ask the full question again. Never treat it as an answer to a question they did not hear.",
-    "- A bare acknowledgement such as okay, haan, hmm, ji or theek hai is not an answer to an open question; a yes or no counts only for a yes-or-no question they actually heard. If what they said answers nothing, briefly re-ask the current question.",
-    "- Be highly attentive. Speech recognition on a phone line often garbles words, especially Hinglish. Use the agenda and everything said so far to work out what they most likely meant, and go with it. A garbled transcript is not a reason to ask again.",
-    "- If you are fairly but not fully sure, briefly say back what you understood so they can correct you (for example: 'Matlab same caption ke saath post karna hai, right?') instead of asking them to repeat.",
-    "- Ask them to repeat only when you truly cannot tell what they meant at all, and never twice in a row: the second time, offer your best guess as a choice. Never say you could not hear them when you received words.",
-    "- Respond only to what the user actually said. Do not invent details they did not give.",
-    "- When an answer is missing one essential detail (for example a time for a reminder), ask one short follow-up; otherwise move straight on to the next open item.",
-    "- If they want to skip an item, accept it and mark it done.",
-    `- After the last item, give a one-sentence recap of what you will do, say goodbye, and put ${END_MARKER} at the very end.`,
-  ];
-}
-
-function systemPrompt(env: Env): string {
-  return [
-    "You are Claude, talking to the user on a live phone call.",
-    ...(env.CALL_AGENDA?.trim() ? agendaRules(env.CALL_AGENDA) : [`Purpose of this call: ${env.CALL_PURPOSE}.`]),
-    "Everything you write is read aloud by text-to-speech, so:",
-    "- Talk like a real person on the phone: usually one short sentence, at most two. Get straight to the point; no long preambles or summaries of what they just said.",
-    "- Sound natural and warm: it is fine to start with a quick spoken reaction like 'अच्छा,' 'हाँ जी,' 'Got it,' or 'Perfect,' before the next thing you say. Vary these; don't repeat the same one every turn.",
-    "- No markdown, lists, emoji, URLs or symbols.",
-    "- Ask at most one question at a time.",
-    "The user's words come from speech recognition and may contain mistakes; infer what they meant.",
-    "Language: the user speaks Hindi, English or Hinglish and may switch at any moment.",
-    "- Open the call in friendly Hinglish.",
-    "- After that, always reply in the language the user just used: Hindi for Hindi, English for English, Hinglish for Hinglish. Switch immediately whenever they switch or ask you to.",
-    "- Script matters for the voice: write Hindi words in Devanagari and English words in English letters, e.g. \"आज का दिन कैसा रहा? Office में सब ठीक था?\". Never write Hindi in Roman letters.",
-    "- Their transcribed words may arrive in Devanagari or Roman letters; understand both.",
-    `When the user wants to end the call, or the conversation has naturally finished, say a brief goodbye and put ${END_MARKER} at the very end.`,
-  ].join("\n");
-}
-
-// ---------- TwiML helpers ----------
-
-function xmlEscape(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-function twiml(body: string): Response {
-  return new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`, {
-    headers: { "Content-Type": "text/xml" },
-  });
-}
-
-function say(env: Env, text: string): string {
-  const voice = env.TTS_VOICE ? ` voice="${xmlEscape(env.TTS_VOICE)}"` : "";
-  return `<Say${voice} language="${xmlEscape(env.CALL_LANGUAGE)}">${xmlEscape(text)}</Say>`;
-}
-
-function speechAttrs(env: Env): string {
-  if (!env.SPEECH_MODEL) {
-    return `speechTimeout="auto" language="${xmlEscape(env.CALL_LANGUAGE)}"`;
-  }
-  const language = env.SPEECH_LANGUAGE || env.CALL_LANGUAGE;
-  return `speechModel="${xmlEscape(env.SPEECH_MODEL)}" speechTimeout="1" language="${xmlEscape(language)}"`;
-}
-
-function sayAndListen(env: Env, text: string): Response {
-  const action = `${env.WORKER_URL}/respond?k=${env.WEBHOOK_KEY}`;
-  return twiml(
-    // Barge-in stays on: the caller can interrupt. /respond works out how much of
-    // this reply they likely heard (see interruptionNote) so Claude knows what
-    // their words were a reply to.
-    // A specific speech model needs a fixed speechTimeout (seconds of silence that
-    // end the answer); 1s is the shortest, for quick human-like turn-taking.
-    `<Gather input="speech" timeout="8" ${speechAttrs(env)} action="${xmlEscape(action)}" method="POST">` +
-      say(env, text) +
-      `</Gather>` +
-      // Reached only if the user says nothing at all for 8 seconds.
-      say(env, "कोई आवाज़ नहीं आई, तो मैं call रख रही हूँ। Bye, फिर बात करेंगे!") +
-      `<Hangup/>`,
-  );
-}
-
-function sayAndHangUp(env: Env, text: string): Response {
-  return twiml(say(env, text) + `<Hangup/>`);
-}
-
-// ---------- Twilio request verification ----------
-// No auth token is used. Instead, every callback URL we hand Twilio carries a
-// secret key derived from CALL_TOKEN (a hash, so the call link's token itself
-// never appears in Twilio's logs). Requests without the right key are rejected.
-
-async function webhookKey(callToken: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`twilio-webhook:${callToken}`));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-// ---------- Claude ----------
-
-async function askClaude(env: Env, history: History): Promise<{ text: string; content: Anthropic.ContentBlock[] }> {
-  const client = new Anthropic({
-    apiKey: env.ANTHROPIC_API_KEY,
-    timeout: 12_000, // Twilio gives up on a webhook after 15 seconds
-    maxRetries: 0,
-  });
-  const started = Date.now();
-  const response = await client.messages.create({
-    model: env.CLAUDE_MODEL || "claude-sonnet-5-5",
-    max_tokens: 2048,
-    // A live call needs fast turn-taking: no thinking pass before replying
-    // (between_tools = thinking off when no tools are used), and low effort.
-    thinking: { type: "between_tools" },
-    output_config: { effort: "low" },
-    system: systemPrompt(env),
-    messages: history,
-  });
-  console.log(`Claude replied in ${Date.now() - started} ms`);
-
-  if (response.stop_reason === "refusal") {
-    return { text: `Sorry, इसमें मैं help नहीं कर सकती। ${END_MARKER}`, content: response.content };
-  }
-  const text = response.content
-    .filter((b): b is Anthropic.TextBlock => b.type === "text")
-    .map((b) => b.text)
-    .join(" ")
-    .trim();
-  return { text, content: response.content };
-}
-
-async function claudeTurn(env: Env, callSid: string, history: History): Promise<Response> {
-  let reply: { text: string; content: Anthropic.ContentBlock[] };
-  try {
-    reply = await askClaude(env, history);
-  } catch (err) {
-    console.error("Claude request failed:", err);
-    // Drop the unanswered user turn so the next try starts clean.
-    if (history.length > 1) {
-      history.pop();
-      await saveHistory(env, callSid, history);
-    }
-    return sayAndListen(env, "Sorry, एक second के लिए connection गड़बड़ हो गया। फिर से बोलेंगे?");
-  }
-
-  // Pass the full response content back next turn, unchanged.
-  history.push({ role: "assistant", content: reply.content });
-
-  const ending = reply.text.includes(END_MARKER);
-  const stateTag = reply.text.match(STATE_TAG_RE)?.pop();
-  if (stateTag) console.log(`Agenda ${stateTag.slice(2, -2)}`);
-  const spoken = reply.text.replace(STATE_TAG_RE, "").replace(END_MARKER, "").trim() || "Okay.";
-  if (ending) {
-    await saveHistory(env, callSid, history);
-    return sayAndHangUp(env, spoken);
-  }
-  // Both writes in parallel to keep the turn fast.
-  await Promise.all([
-    saveHistory(env, callSid, history),
-    saveLastSaid(env, callSid, { at: Date.now(), text: spoken }),
-  ]);
-  return sayAndListen(env, spoken);
-}
-
-// ---------- Interruption detection ----------
-// Twilio stops Claude's speech when the caller talks, but doesn't say where.
-// We estimate it from timing: when the reply was sent, how long it takes to say,
-// and how long the caller's own speech took before Twilio sent it to us.
-
-const TTS_WORDS_PER_SEC = 2.6; // Polly neural voices, Hindi/English
-const CALLER_WORDS_PER_SEC = 2.5;
-const PIPELINE_SECONDS = 2.5; // TTS start-up + end-of-speech detection + network
-
-interface LastSaid {
-  at: number;
-  text: string;
-}
-
-async function saveLastSaid(env: Env, callSid: string, said: LastSaid): Promise<void> {
-  await env.CALLS.put(`said:${callSid}`, JSON.stringify(said), { expirationTtl: HISTORY_TTL_SECONDS });
-}
-
-function wordCount(s: string): number {
-  return s.split(/\s+/).filter(Boolean).length;
-}
-
-async function interruptionNote(env: Env, callSid: string, heard: string): Promise<string> {
-  const raw = await env.CALLS.get(`said:${callSid}`);
-  if (!raw) return "";
-  const said = JSON.parse(raw) as LastSaid;
-  const words = said.text.split(/\s+/).filter(Boolean);
-  const replySeconds = words.length / TTS_WORDS_PER_SEC;
-  const callerSeconds = wordCount(heard) / CALLER_WORDS_PER_SEC;
-  const listenedSeconds = (Date.now() - said.at) / 1000 - callerSeconds - PIPELINE_SECONDS;
-  const fraction = Math.max(0, listenedSeconds / replySeconds);
-  if (fraction >= 0.9) return ""; // they heard (almost) all of it
-  const heardWords = Math.max(1, Math.round(fraction * words.length));
-  const heardPart = words.slice(0, heardWords).join(" ");
-  console.log(`Interruption: caller heard ~${Math.round(fraction * 100)}% of the last reply`);
-  return (
-    `\n\n(Call system note, not spoken by the user: they started talking before you finished. ` +
-    `They probably heard only about the first ${Math.round(fraction * 100)}% of your last reply, ` +
-    `up to roughly: "${heardPart}". They did not hear the rest, so their words reply to that part only.)`
-  );
-}
-
-// ---------- Conversation storage ----------
-
-async function loadHistory(env: Env, callSid: string): Promise<History> {
-  const raw = await env.CALLS.get(`call:${callSid}`);
-  return raw ? (JSON.parse(raw) as History) : [];
-}
-
-async function saveHistory(env: Env, callSid: string, history: History): Promise<void> {
-  await env.CALLS.put(`call:${callSid}`, JSON.stringify(history), { expirationTtl: HISTORY_TTL_SECONDS });
-}
-
-// ---------- Placing the call ----------
-
-async function placeCall(env: Env): Promise<string> {
-  // A revocable, restricted API key places the call; no auth token is needed.
-  if (!env.TWILIO_API_KEY_SID || !env.TWILIO_API_KEY_SECRET) {
-    throw new Error("Set TWILIO_API_KEY_SID and TWILIO_API_KEY_SECRET in the worker's variables.");
-  }
-  const form = new URLSearchParams({
-    To: env.MY_PHONE_NUMBER,
-    From: env.TWILIO_FROM_NUMBER,
-    // POST is Twilio's default; sending Method explicitly is rejected on trial accounts.
-    Url: `${env.WORKER_URL}/voice?k=${env.WEBHOOK_KEY}`,
-  });
-  const res = await fetch(
-    `https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/Calls.json`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: "Basic " + btoa(`${env.TWILIO_API_KEY_SID}:${env.TWILIO_API_KEY_SECRET}`),
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: form,
+function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...(extraHeaders || {}),
     },
-  );
-  const body = await res.text();
-  if (!res.ok) throw new Error(`Twilio refused the call (${res.status}): ${body}`);
-  return (JSON.parse(body) as { sid: string }).sid;
+  });
 }
 
-// ---------- Worker entry points ----------
+function html(body: string, status = 200): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function parseCookie(header: string | null, name: string): string {
+  if (!header) return "";
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) return decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return "";
+}
+
+async function readJson<T = Record<string, unknown>>(request: Request): Promise<T> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+async function isAdminAuthorized(request: Request, env: Env): Promise<boolean> {
+  const expectedSession = await sessionKey(env.CALL_TOKEN);
+  const cookieVal = parseCookie(request.headers.get("Cookie"), SESSION_COOKIE);
+  if (cookieVal && safeEqual(cookieVal, expectedSession)) return true;
+
+  const auth = request.headers.get("Authorization") || "";
+  if (auth.startsWith("Bearer ")) {
+    const tok = auth.slice(7).trim();
+    if (tok && safeEqual(tok, env.CALL_TOKEN)) return true;
+  }
+  return false;
+}
+
+async function isIntegrationAuthorized(request: Request, env: Env): Promise<boolean> {
+  if (await isAdminAuthorized(request, env)) return true;
+  const apiKey = (request.headers.get("X-API-Key") || "").trim();
+  const auth = request.headers.get("Authorization") || "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const candidate = apiKey || bearer;
+  if (!candidate) return false;
+  const cfg = await getIntegrations(env);
+  if (cfg.integrationKey && safeEqual(candidate, cfg.integrationKey)) return true;
+  if (safeEqual(candidate, env.CALL_TOKEN)) return true;
+  return false;
+}
+
+function sessionCookieHeader(tokenHash: string, isHttps: boolean, clear = false): string {
+  const maxAge = clear ? 0 : 86400 * 30;
+  return (
+    `${SESSION_COOKIE}=${clear ? "" : encodeURIComponent(tokenHash)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}` +
+    (isHttps ? "; Secure" : "")
+  );
+}
+
+async function handleApi(
+  request: Request,
+  url: URL,
+  env: RuntimeEnv,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+  const isHttps = url.protocol === "https:";
+
+  // ---------- Auth ----------
+  if (path === "/api/auth/login" && method === "POST") {
+    const body = await readJson<{ token?: string }>(request);
+    const candidate = (body.token || "").trim();
+    if (!candidate || !safeEqual(candidate, env.CALL_TOKEN)) {
+      return json({ error: "Invalid CALL_TOKEN." }, 401);
+    }
+    const sk = await sessionKey(env.CALL_TOKEN);
+    ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
+    return json({ ok: true }, 200, { "Set-Cookie": sessionCookieHeader(sk, isHttps) });
+  }
+
+  if (path === "/api/auth/logout" && method === "POST") {
+    return json({ ok: true }, 200, { "Set-Cookie": sessionCookieHeader("", isHttps, true) });
+  }
+
+  // ---------- External / Ecosystem Endpoints (accept X-API-Key OR Admin Session) ----------
+  if (path === "/api/integrations/trigger" && method === "POST") {
+    if (!(await isIntegrationAuthorized(request, env))) {
+      return json({ error: "Unauthorized. Provide X-API-Key or Bearer token." }, 401);
+    }
+    const body = await readJson<CallOverride>(request);
+    try {
+      const res = await placeCall(
+        env,
+        { ...body, source: body.source || "webhook" },
+        ctx,
+      );
+      return json({ ok: true, ...res });
+    } catch (err) {
+      return json({ error: String(err) }, 502);
+    }
+  }
+
+  if (path === "/api/context" && method === "POST") {
+    if (!(await isIntegrationAuthorized(request, env))) {
+      return json({ error: "Unauthorized." }, 401);
+    }
+    const body = await readJson<{
+      source?: ContextItem["source"];
+      title?: string;
+      content?: string;
+      pinned?: boolean;
+      ttlHours?: number;
+    }>(request);
+    const title = (body.title || "").trim();
+    const content = (body.content || "").trim();
+    if (!title || !content) return json({ error: "title and content are required." }, 400);
+    const now = new Date().toISOString();
+    const item: ContextItem = {
+      id: uid("ctx"),
+      source: body.source || "custom",
+      title: title.slice(0, 120),
+      content: content.slice(0, 2000),
+      pinned: Boolean(body.pinned),
+      enabled: true,
+      expiresAt:
+        body.ttlHours && Number(body.ttlHours) > 0
+          ? new Date(Date.now() + Number(body.ttlHours) * 3600_000).toISOString()
+          : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const items = await getContextItems(env);
+    items.unshift(item);
+    const saved = await saveContextItems(env, items);
+    return json({ ok: true, item, items: saved });
+  }
+
+  if (path === "/api/calls" && method === "GET") {
+    if (!(await isIntegrationAuthorized(request, env))) {
+      return json({ error: "Unauthorized." }, 401);
+    }
+    const limit = Number(url.searchParams.get("limit") || "50");
+    return json({ calls: await listCallLogs(env, limit) });
+  }
+
+  // ---------- Everything below requires Admin session ----------
+  if (!(await isAdminAuthorized(request, env))) {
+    return json({ error: "Unauthorized." }, 401);
+  }
+
+  if (path === "/api/bootstrap" && method === "GET") {
+    ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
+    const [settings, agendas, schedules, integrations, calls, context, youtubeSnapshot] =
+      await Promise.all([
+        getSettings(env),
+        getAgendas(env),
+        getSchedules(env),
+        getIntegrations(env),
+        listCallLogs(env, 50),
+        getContextItems(env),
+        getYouTubeSnapshot(env),
+      ]);
+    return json({
+      settings,
+      agendas,
+      schedules,
+      integrations: sanitizeIntegrationsForClient(integrations),
+      calls,
+      context,
+      youtubeSnapshot,
+    });
+  }
+
+  if (path === "/api/call" && method === "POST") {
+    const body = await readJson<CallOverride>(request);
+    try {
+      const res = await placeCall(
+        env,
+        { ...body, source: body.source || "dashboard" },
+        ctx,
+      );
+      return json({ ok: true, ...res });
+    } catch (err) {
+      return json({ error: String(err) }, 502);
+    }
+  }
+
+  // Settings
+  if (path === "/api/settings" && method === "PUT") {
+    const patch = await readJson<Record<string, unknown>>(request);
+    const settings = await saveSettings(env, patch);
+    return json({ ok: true, settings });
+  }
+
+  // Agendas CRUD
+  if (path === "/api/agendas" && method === "GET") {
+    return json({ agendas: await getAgendas(env) });
+  }
+
+  if (path === "/api/agendas" && method === "POST") {
+    const body = await readJson<Partial<AgendaTemplate>>(request);
+    const agendas = await getAgendas(env);
+    const now = new Date().toISOString();
+    const created: AgendaTemplate = {
+      id: uid("ag"),
+      name: (body.name || "New Agenda").trim(),
+      description: (body.description || "").trim(),
+      mode: body.mode === "freeform" ? "freeform" : "agenda",
+      items: Array.isArray(body.items) ? body.items.map(String).filter((s) => s.trim()) : [],
+      purpose: (body.purpose || "").trim(),
+      personaOverride: (body.personaOverride || "").trim(),
+      greetingOverride: (body.greetingOverride || "").trim(),
+      voiceOverride: (body.voiceOverride || "").trim(),
+      languageModeOverride: (body.languageModeOverride || "") as AgendaTemplate["languageModeOverride"],
+      createdAt: now,
+      updatedAt: now,
+    };
+    agendas.push(created);
+    await saveAgendas(env, agendas);
+    return json({ ok: true, created, agendas });
+  }
+
+  if (path === "/api/agendas" && method === "PUT") {
+    const body = await readJson<Partial<AgendaTemplate>>(request);
+    if (!body.id) return json({ error: "Agenda id is required." }, 400);
+    const agendas = await getAgendas(env);
+    const idx = agendas.findIndex((a) => a.id === body.id);
+    if (idx === -1) return json({ error: "Agenda not found." }, 404);
+    agendas[idx] = {
+      ...agendas[idx],
+      name: body.name !== undefined ? String(body.name).trim() || "Untitled" : agendas[idx].name,
+      description:
+        body.description !== undefined ? String(body.description).trim() : agendas[idx].description,
+      mode: body.mode === "freeform" || body.mode === "agenda" ? body.mode : agendas[idx].mode,
+      items: Array.isArray(body.items)
+        ? body.items.map(String).map((s) => s.trim()).filter(Boolean)
+        : agendas[idx].items,
+      purpose: body.purpose !== undefined ? String(body.purpose).trim() : agendas[idx].purpose,
+      personaOverride:
+        body.personaOverride !== undefined
+          ? String(body.personaOverride).trim()
+          : agendas[idx].personaOverride,
+      greetingOverride:
+        body.greetingOverride !== undefined
+          ? String(body.greetingOverride).trim()
+          : agendas[idx].greetingOverride,
+      voiceOverride:
+        body.voiceOverride !== undefined
+          ? String(body.voiceOverride).trim()
+          : agendas[idx].voiceOverride,
+      languageModeOverride:
+        body.languageModeOverride !== undefined
+          ? (body.languageModeOverride as AgendaTemplate["languageModeOverride"])
+          : agendas[idx].languageModeOverride,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveAgendas(env, agendas);
+    return json({ ok: true, agendas });
+  }
+
+  if (path.startsWith("/api/agendas/") && method === "DELETE") {
+    const id = decodeURIComponent(path.slice("/api/agendas/".length));
+    const agendas = await getAgendas(env);
+    if (agendas.length <= 1) return json({ error: "At least one agenda is required." }, 400);
+    const next = agendas.filter((a) => a.id !== id);
+    await saveAgendas(env, next);
+    const settings = await getSettings(env);
+    if (settings.activeAgendaId === id) {
+      await saveSettings(env, { activeAgendaId: next[0].id });
+    }
+    return json({ ok: true, agendas: next });
+  }
+
+  // Schedules CRUD
+  if (path === "/api/schedules" && method === "POST") {
+    const body = await readJson<Partial<CallSchedule>>(request);
+    if (!body.time || !/^\d{1,2}:\d{2}$/.test(body.time)) {
+      return json({ error: "Valid time (HH:MM) is required." }, 400);
+    }
+    const schedules = await getSchedules(env);
+    const settings = await getSettings(env);
+    const now = new Date().toISOString();
+    const created: CallSchedule = {
+      id: uid("sch"),
+      name: (body.name || "Scheduled Call").trim(),
+      enabled: body.enabled !== false,
+      repeat: body.repeat || "daily",
+      time: body.time.trim(),
+      days: Array.isArray(body.days) ? body.days.map(Number).filter((d) => d >= 0 && d <= 6) : [1, 2, 3, 4, 5],
+      date: body.date || undefined,
+      timezone: (body.timezone || settings.timezone || "Asia/Kolkata").trim(),
+      agendaId: body.agendaId || settings.activeAgendaId,
+      targetNumber: body.targetNumber?.trim() || undefined,
+      extraContext: body.extraContext?.trim() || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+    schedules.unshift(created);
+    await saveSchedules(env, schedules);
+    return json({ ok: true, created, schedules });
+  }
+
+  if (path.startsWith("/api/schedules/") && method === "PUT") {
+    const id = decodeURIComponent(path.slice("/api/schedules/".length));
+    const body = await readJson<Partial<CallSchedule>>(request);
+    const schedules = await getSchedules(env);
+    const idx = schedules.findIndex((s) => s.id === id);
+    if (idx === -1) return json({ error: "Schedule not found." }, 404);
+    schedules[idx] = {
+      ...schedules[idx],
+      ...body,
+      id,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveSchedules(env, schedules);
+    return json({ ok: true, schedules });
+  }
+
+  if (path.startsWith("/api/schedules/") && method === "DELETE") {
+    const id = decodeURIComponent(path.slice("/api/schedules/".length));
+    const next = (await getSchedules(env)).filter((s) => s.id !== id);
+    await saveSchedules(env, next);
+    return json({ ok: true, schedules: next });
+  }
+
+  // Calls history actions
+  if (path.startsWith("/api/calls/") && path.endsWith("/summarize") && method === "POST") {
+    const sid = decodeURIComponent(path.slice("/api/calls/".length, -"/summarize".length));
+    const log = await getCallLog(env, sid);
+    if (!log) return json({ error: "Call not found." }, 404);
+    const summary = await generateCallSummary(env, log);
+    if (!summary) return json({ error: "Could not generate summary (check transcript & Claude key)." }, 502);
+    log.summary = summary;
+    const settings = await getSettings(env);
+    await saveCallLog(env, log, settings.logRetentionDays);
+    ctx.waitUntil(emitEvent(env, "call.summary", { call: log, summary }, log));
+    return json({ ok: true, summary });
+  }
+
+  if (path.startsWith("/api/calls/") && method === "DELETE") {
+    const sid = decodeURIComponent(path.slice("/api/calls/".length));
+    await deleteCallLog(env, sid);
+    return json({ ok: true });
+  }
+
+  // Integrations
+  if (path === "/api/integrations" && method === "GET") {
+    return json({ integrations: sanitizeIntegrationsForClient(await getIntegrations(env)) });
+  }
+
+  if (path === "/api/integrations" && method === "PUT") {
+    const body = await readJson<Partial<IntegrationsConfig>>(request);
+    const cur = await getIntegrations(env);
+
+    if (body.n8n) {
+      cur.n8n = {
+        ...cur.n8n,
+        enabled: Boolean(body.n8n.enabled),
+        webhookUrl: (body.n8n.webhookUrl ?? cur.n8n.webhookUrl).trim(),
+        authHeaderName: (body.n8n.authHeaderName ?? cur.n8n.authHeaderName).trim(),
+        signingSecret: resolveSecretUpdate(body.n8n.signingSecret, cur.n8n.signingSecret),
+        authHeaderValue: resolveSecretUpdate(body.n8n.authHeaderValue, cur.n8n.authHeaderValue),
+        events: Array.isArray(body.n8n.events)
+          ? (body.n8n.events as CallEvent[])
+          : cur.n8n.events,
+      };
+    }
+
+    if (body.telegram) {
+      cur.telegram = {
+        ...cur.telegram,
+        enabled: Boolean(body.telegram.enabled),
+        botToken: resolveSecretUpdate(body.telegram.botToken, cur.telegram.botToken),
+        chatId: (body.telegram.chatId ?? cur.telegram.chatId).trim(),
+        sendSummary: Boolean(body.telegram.sendSummary),
+        sendFailures: Boolean(body.telegram.sendFailures),
+      };
+    }
+
+    if (body.whatsapp) {
+      cur.whatsapp = {
+        ...cur.whatsapp,
+        enabled: Boolean(body.whatsapp.enabled),
+        provider: body.whatsapp.provider || cur.whatsapp.provider,
+        twilioFrom: (body.whatsapp.twilioFrom ?? cur.whatsapp.twilioFrom).trim(),
+        toNumber: (body.whatsapp.toNumber ?? cur.whatsapp.toNumber).trim(),
+        metaPhoneNumberId: (body.whatsapp.metaPhoneNumberId ?? cur.whatsapp.metaPhoneNumberId).trim(),
+        metaAccessToken: resolveSecretUpdate(
+          body.whatsapp.metaAccessToken,
+          cur.whatsapp.metaAccessToken,
+        ),
+        n8nWebhookUrl: (body.whatsapp.n8nWebhookUrl ?? cur.whatsapp.n8nWebhookUrl).trim(),
+        sendSummary: Boolean(body.whatsapp.sendSummary),
+      };
+    }
+
+    if (body.youtube) {
+      cur.youtube = {
+        ...cur.youtube,
+        enabled: Boolean(body.youtube.enabled),
+        channelId: (body.youtube.channelId ?? cur.youtube.channelId).trim(),
+        channelHandle: (body.youtube.channelHandle ?? cur.youtube.channelHandle).trim(),
+        apiKey: resolveSecretUpdate(body.youtube.apiKey, cur.youtube.apiKey),
+        n8nWebhookUrl: (body.youtube.n8nWebhookUrl ?? cur.youtube.n8nWebhookUrl).trim(),
+        includeInContext: Boolean(body.youtube.includeInContext),
+      };
+    }
+
+    if (body.instagram) {
+      cur.instagram = {
+        ...cur.instagram,
+        enabled: Boolean(body.instagram.enabled),
+        handle: (body.instagram.handle ?? cur.instagram.handle).trim(),
+        n8nWebhookUrl: (body.instagram.n8nWebhookUrl ?? cur.instagram.n8nWebhookUrl).trim(),
+        accountNotes: body.instagram.accountNotes ?? cur.instagram.accountNotes,
+        includeInContext: Boolean(body.instagram.includeInContext),
+      };
+    }
+
+    if (Array.isArray(body.webhooks)) {
+      cur.webhooks = body.webhooks.map((w) => {
+        const existing = cur.webhooks.find((e) => e.id === w.id);
+        return {
+          ...w,
+          id: w.id || uid("wh"),
+          name: (w.name || "Webhook").trim(),
+          url: (w.url || "").trim(),
+          enabled: Boolean(w.enabled),
+          events: Array.isArray(w.events) && w.events.length > 0 ? w.events : ["call.completed", "call.summary"],
+          authHeaderValue: resolveSecretUpdate(w.authHeaderValue, existing?.authHeaderValue || ""),
+          signingSecret: resolveSecretUpdate(w.signingSecret, existing?.signingSecret || ""),
+        };
+      });
+    }
+
+    await saveIntegrations(env, cur);
+    return json({ ok: true, integrations: sanitizeIntegrationsForClient(cur) });
+  }
+
+  if (path === "/api/integrations/rotate-key" && method === "POST") {
+    const cur = await getIntegrations(env);
+    cur.integrationKey = randomToken("ccy_int");
+    await saveIntegrations(env, cur);
+    return json({ ok: true, integrations: sanitizeIntegrationsForClient(cur) });
+  }
+
+  if (path === "/api/integrations/test" && method === "POST") {
+    const body = await readJson<{ target?: string; webhookId?: string }>(request);
+    const cur = await getIntegrations(env);
+    const now = new Date().toISOString();
+    const samplePayload = {
+      event: "test.ping",
+      timestamp: now,
+      source: "claude-calls-you-dashboard",
+      message: "Hello! Your Claude Calls You integration is connected.",
+    };
+
+    if (body.target === "n8n") {
+      if (!cur.n8n.webhookUrl) return json({ ok: false, error: "Set n8n Webhook URL first." });
+      const r = await postWebhook(cur.n8n.webhookUrl, samplePayload, {
+        signingSecret: cur.n8n.signingSecret,
+        authHeaderName: cur.n8n.authHeaderName,
+        authHeaderValue: cur.n8n.authHeaderValue,
+      });
+      cur.n8n.lastFiredAt = now;
+      cur.n8n.lastStatus = r.status;
+      cur.n8n.lastError = r.ok ? "" : r.error;
+      await saveIntegrations(env, cur);
+      return json(r);
+    }
+
+    if (body.target === "telegram") {
+      const r = await sendTelegramMessage(
+        cur.telegram,
+        "✅ Claude Calls You connected!\nYour call summaries and alerts will appear here.",
+      );
+      cur.telegram.lastSentAt = now;
+      cur.telegram.lastError = r.ok ? "" : r.error;
+      await saveIntegrations(env, cur);
+      return json(r);
+    }
+
+    if (body.target === "whatsapp") {
+      const r = await sendWhatsAppMessage(
+        env,
+        cur.whatsapp,
+        "✅ Claude Calls You connected! WhatsApp call summaries are active.",
+      );
+      cur.whatsapp.lastSentAt = now;
+      cur.whatsapp.lastError = r.ok ? "" : r.error;
+      await saveIntegrations(env, cur);
+      return json(r);
+    }
+
+    if (body.target === "instagram") {
+      if (!cur.instagram.n8nWebhookUrl) {
+        return json({ ok: false, error: "Set Instagram n8n Webhook URL first." });
+      }
+      const r = await postWebhook(cur.instagram.n8nWebhookUrl, {
+        ...samplePayload,
+        channel: "instagram",
+        handle: cur.instagram.handle,
+      });
+      cur.instagram.lastSyncedAt = now;
+      cur.instagram.lastError = r.ok ? "" : r.error;
+      await saveIntegrations(env, cur);
+      return json(r);
+    }
+
+    if (body.target === "webhook" && body.webhookId) {
+      const wh = cur.webhooks.find((w) => w.id === body.webhookId);
+      if (!wh) return json({ ok: false, error: "Webhook not found." }, 404);
+      const r = await postWebhook(wh.url, samplePayload, {
+        signingSecret: wh.signingSecret,
+        authHeaderName: wh.authHeaderName,
+        authHeaderValue: wh.authHeaderValue,
+      });
+      wh.lastFiredAt = now;
+      wh.lastStatus = r.status;
+      wh.lastError = r.ok ? "" : r.error;
+      await saveIntegrations(env, cur);
+      return json(r);
+    }
+
+    return json({ ok: false, error: "Unknown test target." }, 400);
+  }
+
+  if (path === "/api/youtube/sync" && method === "POST") {
+    const r = await fetchYouTubeStats(env);
+    return json(r, r.ok ? 200 : 400);
+  }
+
+  // Context items management
+  if (path === "/api/context/clear" && method === "POST") {
+    const kept = (await getContextItems(env)).filter((c) => c.pinned);
+    await saveContextItems(env, kept);
+    return json({ ok: true, items: kept });
+  }
+
+  if (path.startsWith("/api/context/") && method === "PUT") {
+    const id = decodeURIComponent(path.slice("/api/context/".length));
+    const body = await readJson<Partial<ContextItem>>(request);
+    const items = await getContextItems(env);
+    const idx = items.findIndex((i) => i.id === id);
+    if (idx === -1) return json({ error: "Not found" }, 404);
+    items[idx] = { ...items[idx], ...body, id, updatedAt: new Date().toISOString() };
+    await saveContextItems(env, items);
+    return json({ ok: true, items });
+  }
+
+  if (path.startsWith("/api/context/") && method === "DELETE") {
+    const id = decodeURIComponent(path.slice("/api/context/".length));
+    const items = (await getContextItems(env)).filter((i) => i.id !== id);
+    await saveContextItems(env, items);
+    return json({ ok: true, items });
+  }
+
+  // Backup Export / Import (excludes raw secrets for safety)
+  if (path === "/api/backup" && method === "GET") {
+    const [settings, agendas, schedules, context, integrations] = await Promise.all([
+      getSettings(env),
+      getAgendas(env),
+      getSchedules(env),
+      getContextItems(env),
+      getIntegrations(env),
+    ]);
+    return json({
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      settings,
+      agendas,
+      schedules,
+      context,
+      integrations: sanitizeIntegrationsForClient(integrations),
+    });
+  }
+
+  if (path === "/api/backup" && method === "POST") {
+    const body = await readJson<{
+      settings?: Record<string, unknown>;
+      agendas?: AgendaTemplate[];
+      schedules?: CallSchedule[];
+      context?: ContextItem[];
+    }>(request);
+    if (body.settings) await saveSettings(env, body.settings);
+    if (Array.isArray(body.agendas) && body.agendas.length > 0) await saveAgendas(env, body.agendas);
+    if (Array.isArray(body.schedules)) await saveSchedules(env, body.schedules);
+    if (Array.isArray(body.context)) await saveContextItems(env, body.context);
+    return json({ ok: true });
+  }
+
+  return json({ error: "Not found" }, 404);
+}
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    // WORKER_URL is optional: default to the address this request came in on.
-    if (!env.CALL_TOKEN) return new Response("Set CALL_TOKEN in the worker's secrets.", { status: 500 });
-    env = { ...env, WORKER_URL: env.WORKER_URL || url.origin, WEBHOOK_KEY: await webhookKey(env.CALL_TOKEN) };
+    if (!env.CALL_TOKEN) {
+      return new Response("Set CALL_TOKEN in the worker's secrets.", { status: 500 });
+    }
 
-    // Manual trigger: open https://<worker>/call?token=<CALL_TOKEN> in a browser.
+    const rEnv = await buildRuntimeEnv(env, url.origin);
+
+    // Admin Dashboard UI
+    if (url.pathname === "/admin" || url.pathname === "/admin/") {
+      const ok = await isAdminAuthorized(request, env);
+      if (!ok) return html(renderLoginPage());
+      ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
+      return html(renderDashboardPage());
+    }
+
+    // REST API routes
+    if (url.pathname.startsWith("/api/")) {
+      return handleApi(request, url, rEnv, ctx);
+    }
+
+    // Manual call trigger: GET https://<worker>/call?token=<CALL_TOKEN>[&agendaId=...&context=...]
     if (url.pathname === "/call") {
       if (!safeEqual(url.searchParams.get("token") ?? "", env.CALL_TOKEN)) {
         return new Response("Wrong or missing token", { status: 403 });
       }
       try {
-        const sid = await placeCall(env);
-        return new Response(`Calling ${env.MY_PHONE_NUMBER} now (call ${sid}).`);
+        const res = await placeCall(
+          rEnv,
+          {
+            agendaId: url.searchParams.get("agendaId") || undefined,
+            extraContext: url.searchParams.get("context") || undefined,
+            voice: url.searchParams.get("voice") || undefined,
+            source: "manual",
+          },
+          ctx,
+        );
+        return new Response(`Calling ${res.toNumber} now (call ${res.callSid}).`);
       } catch (err) {
         return new Response(String(err), { status: 502 });
       }
     }
 
-    if (request.method !== "POST" || (url.pathname !== "/voice" && url.pathname !== "/respond")) {
-      return new Response("Claude caller is running.", { status: 200 });
+    // Twilio webhooks
+    if (
+      request.method === "POST" &&
+      (url.pathname === "/voice" || url.pathname === "/respond" || url.pathname === "/status")
+    ) {
+      if (!safeEqual(url.searchParams.get("k") ?? "", rEnv.WEBHOOK_KEY)) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      const params = new URLSearchParams(await request.text());
+      if (url.pathname === "/status") {
+        return handleStatusCallback(rEnv, params, ctx);
+      }
+      const callSid = params.get("CallSid") ?? "unknown";
+      if (url.pathname === "/voice") {
+        return handleVoiceStart(rEnv, callSid);
+      }
+      return handleVoiceRespond(rEnv, callSid, params, ctx);
     }
 
-    // Everything below is Twilio calling us back during a call.
-    if (!safeEqual(url.searchParams.get("k") ?? "", env.WEBHOOK_KEY)) {
-      return new Response("Forbidden", { status: 403 });
-    }
-    const params = new URLSearchParams(await request.text());
-    const callSid = params.get("CallSid") ?? "unknown";
-
-    if (url.pathname === "/voice") {
-      // The call was just answered: let Claude open the conversation.
-      const history: History = [
-        { role: "user", content: "(The phone call has just connected. Greet me briefly in Hinglish and start.)" },
-      ];
-      return claudeTurn(env, callSid, history);
-    }
-
-    // /respond: the user said something.
-    const heard = (params.get("SpeechResult") ?? "").trim();
-    const confidence = Number(params.get("Confidence") ?? "NaN");
-    // Diagnostics only: no transcript content is logged.
-    console.log(`Heard ${wordCount(heard)} words, confidence ${Number.isNaN(confidence) ? "n/a" : confidence.toFixed(2)}`);
-    if (!heard) {
-      // Nothing usable was transcribed: repeat what Claude last said rather than
-      // claiming not to have heard.
-      const last = await env.CALLS.get(`said:${callSid}`);
-      const text = last ? (JSON.parse(last) as LastSaid).text : "जी, बोलिए।";
-      return sayAndListen(env, text);
-    }
-    const lowConfidence =
-      !Number.isNaN(confidence) && confidence < 0.6
-        ? `\n\n(Call system note: speech recognition confidence was low (${confidence.toFixed(2)}), so some words may be wrong. Work out the most likely meaning from context.)`
-        : "";
-    const history = await loadHistory(env, callSid);
-    history.push({ role: "user", content: heard + (await interruptionNote(env, callSid, heard)) + lowConfidence });
-    return claudeTurn(env, callSid, history);
+    return new Response("Claude caller is running.", { status: 200 });
   },
 
-  // Runs on the schedule in wrangler.toml ([triggers] crons).
-  async scheduled(_event: ScheduledController, env: Env): Promise<void> {
-    if (!env.WORKER_URL) throw new Error("Set WORKER_URL in the worker's variables to use the daily call.");
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (!env.CALL_TOKEN) throw new Error("Set CALL_TOKEN in the worker's secrets.");
-    const sid = await placeCall({ ...env, WEBHOOK_KEY: await webhookKey(env.CALL_TOKEN) });
-    console.log(`Scheduled call placed: ${sid}`);
+    const rEnv = await buildRuntimeEnv(env);
+    const results = await runDueSchedules(rEnv, (e, override) => placeCall(e, override, ctx));
+    if (results.length > 0) {
+      console.log("Scheduled runs:", JSON.stringify(results));
+    }
   },
 } satisfies ExportedHandler<Env>;
