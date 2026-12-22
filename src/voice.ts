@@ -550,10 +550,29 @@ async function runClaudeTurn(
   try {
     reply = await askClaude(env, settings, meta, history);
   } catch (err) {
-    console.error("Claude request failed:", err);
+    const errMsg = String(err instanceof Error ? err.message : err).slice(0, 300);
+    console.error("Claude request failed:", errMsg);
+    const errLog = existingLog || (await ensureCallLog(env, meta));
+    errLog.error = `Claude API error: ${errMsg}`;
+    errLog.transcript.push({
+      role: "system",
+      text: `Claude API error: ${errMsg}`,
+      at: new Date().toISOString(),
+    });
+    const consecutiveErrors = errLog.transcript
+      .slice(-3)
+      .filter((t) => t.role === "system" && t.text.startsWith("Claude API error:")).length;
+    await saveCallLog(env, errLog, settings.logRetentionDays);
     if (history.length > 1) {
       history.pop();
       await saveHistory(env, meta.callSid, history, settings.historyTtlSeconds);
+    }
+    if (consecutiveErrors >= 2) {
+      return sayAndHangUp(
+        meta.voice,
+        meta.language,
+        "Sorry, Claude API connect नहीं हो पा रहा है। कृपया admin dashboard में Call History या Logs check करें। Bye!",
+      );
     }
     return sayAndListen(env, settings, meta.voice, meta.language, settings.connectionErrorMessage);
   }

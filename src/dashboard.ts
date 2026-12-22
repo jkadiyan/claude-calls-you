@@ -225,6 +225,7 @@ export function renderDashboardPage(): string {
   .bubble{padding:9px 12px;border-radius:11px;max-width:86%;font-size:13px;line-height:1.45}
   .bubble.assistant{align-self:flex-start;background:#172136;border:1px solid #263550}
   .bubble.user{align-self:flex-end;background:rgba(99,102,241,.18);border:1px solid rgba(99,102,241,.35)}
+  .bubble.system{align-self:center;max-width:96%;background:rgba(244,63,94,.12);border:1px solid rgba(244,63,94,.35);color:#fda4af;font-size:12px}
   .bubble-meta{font-size:10.5px;color:var(--dim);margin-top:4px}
 
   .eco-card{display:flex;flex-direction:column;gap:12px}
@@ -763,8 +764,12 @@ export function renderDashboardPage(): string {
             <span class="badge b-muted">History TTL: <input type="number" id="vsHistTtl" style="width:82px;padding:3px 6px;margin-left:4px" />s</span>
             <span class="badge b-muted">Log Retention: <input type="number" id="vsRetDays" style="width:62px;padding:3px 6px;margin-left:4px" />d</span>
           </div>
-          <button class="btn btn-primary" onclick="saveVoiceSettings()">Save Voice &amp; AI Settings</button>
+          <div class="row">
+            <button class="btn" onclick="testClaudeApi()">Test Claude API</button>
+            <button class="btn btn-primary" onclick="saveVoiceSettings()">Save Voice &amp; AI Settings</button>
+          </div>
         </div>
+        <div id="claudeTestResult" style="margin-top:12px;font-size:12.5px"></div>
       </section>
 
       <!-- HISTORY -->
@@ -1753,6 +1758,24 @@ function renderVoiceSettings() {
   document.getElementById('vsInjectYt').checked = Boolean(s.injectYouTubeStats);
   document.getElementById('vsHistTtl').value = s.historyTtlSeconds || 3600;
   document.getElementById('vsRetDays').value = s.logRetentionDays || 30;
+}
+
+async function testClaudeApi() {
+  var box = document.getElementById('claudeTestResult');
+  box.innerHTML = '<span class="badge b-blue">Testing Claude API...</span>';
+  try {
+    var res = await fetch('/api/claude/test', { method:'POST', headers:{'Content-Type':'application/json'} });
+    var data = await res.json().catch(function(){ return {}; });
+    if (res.ok && data.ok) {
+      box.innerHTML = '<div class="codebox" style="border-color:rgba(16,185,129,.45);color:#34d399">OK · Model: ' + esc(data.model) + ' · Latency: ' + esc(data.latencyMs) + ' ms · Reply: ' + esc(data.reply) + '</div>';
+      toast('Claude API is working!');
+    } else {
+      box.innerHTML = '<div class="codebox" style="border-color:rgba(244,63,94,.5);color:#fb7185">FAILED (' + esc(data.model || '') + '): ' + esc(data.error || ('HTTP ' + res.status)) + '</div>';
+      toast('Claude API error — see details below', 'err');
+    }
+  } catch(e) {
+    box.innerHTML = '<div class="codebox" style="border-color:rgba(244,63,94,.5);color:#fb7185">Network error: ' + esc(e.message) + '</div>';
+  }
 }
 
 async function saveVoiceSettings() {

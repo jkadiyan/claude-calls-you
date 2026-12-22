@@ -1,3 +1,4 @@
+import Anthropic from "@anthropic-ai/sdk";
 import { renderDashboardPage, renderLoginPage } from "./dashboard";
 import {
   emitEvent,
@@ -752,6 +753,43 @@ async function handleApi(
   if (path === "/api/youtube/sync" && method === "POST") {
     const r = await fetchYouTubeStats(env);
     return json(r, r.ok ? 200 : 400);
+  }
+
+  // Claude API diagnostic test
+  if (path === "/api/claude/test" && method === "POST") {
+    const settings = await getSettings(env);
+    if (!env.ANTHROPIC_API_KEY) {
+      return json({ ok: false, error: "ANTHROPIC_API_KEY secret is not set in Cloudflare." }, 400);
+    }
+    const model = settings.claudeModel || env.CLAUDE_MODEL || "claude-sonnet-5-5";
+    const started = Date.now();
+    try {
+      const client = new Anthropic({
+        apiKey: env.ANTHROPIC_API_KEY,
+        timeout: settings.claudeTimeoutMs || 12_000,
+        maxRetries: 0,
+      });
+      const res = await client.messages.create({
+        model,
+        max_tokens: 32,
+        thinking: { type: "between_tools" },
+        output_config: { effort: settings.effort || "low" },
+        messages: [{ role: "user", content: "Reply with OK only." }],
+      });
+      const text = res.content
+        .filter((b): b is Anthropic.TextBlock => b.type === "text")
+        .map((b) => b.text)
+        .join(" ")
+        .trim();
+      return json({ ok: true, model, latencyMs: Date.now() - started, reply: text });
+    } catch (err) {
+      return json({
+        ok: false,
+        model,
+        latencyMs: Date.now() - started,
+        error: String(err instanceof Error ? err.message : err).slice(0, 400),
+      }, 502);
+    }
   }
 
   // Context items management
