@@ -107,27 +107,8 @@ async function readJson<T = Record<string, unknown>>(request: Request): Promise<
 
 async function getAdminSession(request: Request, env: Env): Promise<AuthSession | null> {
   const cookieVal = parseCookie(request.headers.get("Cookie"), SESSION_COOKIE);
-  if (cookieVal) {
-    const sess = await getSessionByRawToken(env, cookieVal);
-    if (sess) return sess;
-  }
-
-  const auth = request.headers.get("Authorization") || "";
-  if (auth.startsWith("Bearer ")) {
-    const tok = auth.slice(7).trim();
-    if (tok && safeEqual(tok, env.CALL_TOKEN)) {
-      return {
-        userId: "owner",
-        email: (env.ADMIN_EMAIL || "token-owner@local").trim(),
-        name: "Owner (CALL_TOKEN)",
-        role: "admin",
-        isTokenOwner: true,
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-      };
-    }
-  }
-  return null;
+  if (!cookieVal) return null;
+  return getSessionByRawToken(env, cookieVal);
 }
 
 function hasRole(session: AuthSession, allowed: UserRole[]): boolean {
@@ -165,30 +146,9 @@ async function handleApi(
   const method = request.method.toUpperCase();
   const isHttps = url.protocol === "https:";
 
-  // ---------- Auth ----------
+  // ---------- Auth (Email + Password only; CALL_TOKEN admin login disabled) ----------
   if (path === "/api/auth/login" && method === "POST") {
-    const body = await readJson<{ email?: string; password?: string; token?: string }>(request);
-
-    // Token login (emergency recovery / initial setup)
-    if (body.token && !body.email) {
-      const candidate = body.token.trim();
-      if (!candidate || !safeEqual(candidate, env.CALL_TOKEN)) {
-        return json({ error: "Invalid CALL_TOKEN." }, 401);
-      }
-      const { rawToken, session } = await createSession(env, {
-        userId: "owner",
-        email: (env.ADMIN_EMAIL || "token-owner@local").trim(),
-        name: "Owner (CALL_TOKEN)",
-        role: "admin",
-        isTokenOwner: true,
-      });
-      ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
-      return json({ ok: true, user: session }, 200, {
-        "Set-Cookie": sessionCookieHeader(rawToken, isHttps),
-      });
-    }
-
-    // Email + Password login (PBKDF2-SHA256)
+    const body = await readJson<{ email?: string; password?: string }>(request);
     const email = (body.email || "").trim().toLowerCase();
     const password = body.password || "";
     if (!email || !password) {

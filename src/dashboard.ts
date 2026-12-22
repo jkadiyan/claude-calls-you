@@ -9,18 +9,15 @@ export function renderLoginPage(): string {
   :root{--bg:#0b0f17;--card:#121826;--border:#233047;--text:#e6edf7;--muted:#93a4bd;--accent:#6366f1;--green:#10b981;--danger:#f43f5e}
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 20% 20%,rgba(99,102,241,.2),transparent 45%),radial-gradient(circle at 80% 80%,rgba(16,185,129,.14),transparent 42%),var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;padding:20px}
-  .card{width:100%;max-width:440px;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:34px 30px;box-shadow:0 24px 60px rgba(0,0,0,.48)}
-  .brand{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+  .card{width:100%;max-width:430px;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:34px 30px;box-shadow:0 24px 60px rgba(0,0,0,.48)}
+  .brand{display:flex;align-items:center;gap:12px;margin-bottom:20px}
   .logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,#6366f1,#10b981);display:grid;place-items:center;font-size:19px;font-weight:800;color:#fff}
   h1{font-size:21px;margin:0}
   .sub{color:var(--muted);font-size:13px;margin:2px 0 0}
-  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#0c121e;border:1px solid var(--border);border-radius:11px;padding:4px;margin-bottom:18px}
-  .tab{border:0;background:transparent;color:var(--muted);padding:8px 10px;border-radius:8px;font-weight:600;font-size:12.5px;cursor:pointer;transition:all .14s}
-  .tab.active{background:rgba(99,102,241,.2);color:#fff}
   label{display:block;font-size:12.5px;color:var(--muted);margin:14px 0 6px;font-weight:600}
   input{width:100%;padding:11px 13px;border-radius:10px;border:1px solid var(--border);background:#0c121e;color:var(--text);font-size:14px;outline:none;transition:border-color .15s}
   input:focus{border-color:var(--accent)}
-  .submit{width:100%;margin-top:18px;padding:12px;border:0;border-radius:10px;background:linear-gradient(135deg,var(--accent),#4f46e5);color:#fff;font-size:14px;font-weight:600;cursor:pointer;transition:transform .1s,opacity .15s}
+  .submit{width:100%;margin-top:20px;padding:12px;border:0;border-radius:10px;background:linear-gradient(135deg,var(--accent),#4f46e5);color:#fff;font-size:14px;font-weight:600;cursor:pointer;transition:transform .1s,opacity .15s}
   .submit:hover{opacity:.95}
   .submit:active{transform:scale(.99)}
   .submit:disabled{opacity:.6;cursor:not-allowed}
@@ -37,36 +34,17 @@ export function renderLoginPage(): string {
         <p class="sub">AI Calling Command Center</p>
       </div>
     </div>
-    <div class="tabs">
-      <button type="button" class="tab active" id="tabEmail" onclick="setMode('email')">Email &amp; Password</button>
-      <button type="button" class="tab" id="tabToken" onclick="setMode('token')">CALL_TOKEN</button>
-    </div>
     <form id="loginForm">
-      <div id="emailFields">
-        <label for="email">Email Address</label>
-        <input id="email" type="email" placeholder="you@example.com" autocomplete="username" />
-        <label for="password">Password</label>
-        <input id="password" type="password" placeholder="Enter your password" autocomplete="current-password" />
-      </div>
-      <div id="tokenFields" style="display:none">
-        <label for="token">Master CALL_TOKEN</label>
-        <input id="token" type="password" placeholder="Your Cloudflare CALL_TOKEN secret" autocomplete="off" />
-      </div>
+      <label for="email">Email Address</label>
+      <input id="email" type="email" placeholder="you@example.com" autocomplete="username" required />
+      <label for="password">Password</label>
+      <input id="password" type="password" placeholder="Enter your password" autocomplete="current-password" required />
       <button type="submit" class="submit" id="btn">Sign in to Dashboard</button>
       <div class="err" id="err"></div>
     </form>
-    <div class="hint">Passwords are verified using salted PBKDF2-SHA256 hashes and sessions are stored as HttpOnly server-side cookies. Use <strong>CALL_TOKEN</strong> only for emergency recovery or initial setup.</div>
+    <div class="hint">Protected with salted PBKDF2-SHA256 password hashing and server-side HttpOnly sessions. Contact an admin if you need access or a password reset.</div>
   </div>
 <script>
-var loginMode = 'email';
-function setMode(m) {
-  loginMode = m;
-  document.getElementById('tabEmail').classList.toggle('active', m === 'email');
-  document.getElementById('tabToken').classList.toggle('active', m === 'token');
-  document.getElementById('emailFields').style.display = m === 'email' ? 'block' : 'none';
-  document.getElementById('tokenFields').style.display = m === 'token' ? 'block' : 'none';
-  document.getElementById('err').textContent = '';
-}
 document.getElementById('loginForm').addEventListener('submit', async function(e) {
   e.preventDefault();
   var btn = document.getElementById('btn');
@@ -75,9 +53,10 @@ document.getElementById('loginForm').addEventListener('submit', async function(e
   btn.disabled = true;
   btn.textContent = 'Signing in...';
   try {
-    var payload = loginMode === 'email'
-      ? { email: document.getElementById('email').value.trim(), password: document.getElementById('password').value }
-      : { token: document.getElementById('token').value.trim() };
+    var payload = {
+      email: document.getElementById('email').value.trim(),
+      password: document.getElementById('password').value
+    };
     var res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -85,7 +64,7 @@ document.getElementById('loginForm').addEventListener('submit', async function(e
     });
     if (!res.ok) {
       var data = await res.json().catch(function(){ return {}; });
-      err.textContent = data.error || 'Invalid credentials.';
+      err.textContent = data.error || 'Invalid email or password.';
       btn.disabled = false;
       btn.textContent = 'Sign in to Dashboard';
       return;
@@ -268,6 +247,16 @@ export function renderDashboardPage(): string {
   .divider{height:1px;background:var(--border);margin:14px 0}
   .overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:35}
   .overlay.show{display:block}
+  .modal-bg{display:none;position:fixed;inset:0;background:rgba(4,8,16,.72);backdrop-filter:blur(6px);z-index:120;align-items:center;justify-content:center;padding:18px}
+  .modal-bg.show{display:flex;animation:fade .14s ease}
+  .modal-card{width:100%;max-width:440px;background:#121a2b;border:1px solid var(--border2);border-radius:16px;padding:22px 22px 18px;box-shadow:0 28px 70px rgba(0,0,0,.58)}
+  .modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}
+  .modal-title{font-size:16px;font-weight:700;margin:0}
+  .modal-close{background:transparent;border:0;color:var(--muted);font-size:20px;line-height:1;cursor:pointer;padding:2px 6px;border-radius:7px}
+  .modal-close:hover{background:#1b263d;color:#fff}
+  .modal-msg{font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 14px}
+  .modal-err{font-size:12px;color:#fb7185;min-height:16px;margin:4px 0 8px}
+  .modal-foot{display:flex;justify-content:flex-end;gap:9px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
 
   @media (max-width:1060px){
     .g-4{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -1117,6 +1106,22 @@ export function renderDashboardPage(): string {
 
 <div class="toast" id="toast"></div>
 
+<div class="modal-bg" id="modalBg" onclick="if(event.target===this)closeModal()">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <h3 class="modal-title" id="modalTitle">Confirm</h3>
+      <button type="button" class="modal-close" onclick="closeModal()" aria-label="Close">&times;</button>
+    </div>
+    <p class="modal-msg" id="modalMsg" style="display:none"></p>
+    <div id="modalBody"></div>
+    <div class="modal-err" id="modalErr"></div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-sm" id="modalCancelBtn" onclick="closeModal()">Cancel</button>
+      <button type="button" class="btn btn-sm btn-primary" id="modalOkBtn">Confirm</button>
+    </div>
+  </div>
+</div>
+
 <script>
 var STATE = {
   settings: null,
@@ -1165,6 +1170,62 @@ function toast(msg, kind) {
 function copyText(txt) {
   navigator.clipboard.writeText(txt).then(function(){ toast('Copied to clipboard'); }).catch(function(){ toast('Copy failed', 'err'); });
 }
+
+var _modalOnOk = null;
+function openModal(opts) {
+  document.getElementById('modalTitle').textContent = opts.title || 'Confirm';
+  var msgEl = document.getElementById('modalMsg');
+  if (opts.message) { msgEl.textContent = opts.message; msgEl.style.display = 'block'; }
+  else { msgEl.textContent = ''; msgEl.style.display = 'none'; }
+  document.getElementById('modalBody').innerHTML = opts.bodyHtml || '';
+  document.getElementById('modalErr').textContent = '';
+  var okBtn = document.getElementById('modalOkBtn');
+  okBtn.textContent = opts.okText || 'Confirm';
+  okBtn.className = 'btn btn-sm ' + (opts.danger ? 'btn-danger' : 'btn-primary');
+  document.getElementById('modalCancelBtn').style.display = opts.hideCancel ? 'none' : 'inline-flex';
+  _modalOnOk = opts.onConfirm || null;
+  okBtn.onclick = function() {
+    if (!_modalOnOk) return closeModal();
+    var res = _modalOnOk();
+    if (res !== false) closeModal();
+  };
+  document.getElementById('modalBg').classList.add('show');
+  setTimeout(function(){
+    var first = document.querySelector('#modalBody input, #modalBody select, #modalBody textarea');
+    if (first) first.focus(); else okBtn.focus();
+  }, 30);
+}
+
+function closeModal() {
+  document.getElementById('modalBg').classList.remove('show');
+  document.getElementById('modalBody').innerHTML = '';
+  document.getElementById('modalErr').textContent = '';
+  _modalOnOk = null;
+}
+
+function setModalError(msg) {
+  document.getElementById('modalErr').textContent = msg || '';
+}
+
+function showConfirm(opts) {
+  openModal({
+    title: opts.title,
+    message: opts.message,
+    okText: opts.okText || 'Confirm',
+    danger: Boolean(opts.danger),
+    onConfirm: function() { opts.onConfirm(); }
+  });
+}
+
+document.addEventListener('keydown', function(e) {
+  var bg = document.getElementById('modalBg');
+  if (!bg || !bg.classList.contains('show')) return;
+  if (e.key === 'Escape') { closeModal(); }
+  if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT') {
+    e.preventDefault();
+    document.getElementById('modalOkBtn').click();
+  }
+});
 
 function toggleMenu(open) {
   document.getElementById('sidebar').classList.toggle('open', open);
@@ -1505,16 +1566,23 @@ async function duplicateAgenda() {
   } catch(e) { toast(e.message, 'err'); }
 }
 
-async function deleteAgenda() {
+function deleteAgenda() {
   if (STATE.agendas.length <= 1) return toast('Keep at least one agenda template', 'err');
-  if (!confirm('Delete this agenda template?')) return;
-  try {
-    var res = await api('/api/agendas/' + encodeURIComponent(STATE.selectedAgendaId), { method:'DELETE' });
-    STATE.agendas = res.agendas;
-    STATE.selectedAgendaId = STATE.agendas[0].id;
-    toast('Template deleted');
-    renderAll();
-  } catch(e) { toast(e.message, 'err'); }
+  showConfirm({
+    title: 'Delete Agenda Template',
+    message: 'This template will be removed permanently.',
+    okText: 'Delete Template',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        var res = await api('/api/agendas/' + encodeURIComponent(STATE.selectedAgendaId), { method:'DELETE' });
+        STATE.agendas = res.agendas;
+        STATE.selectedAgendaId = STATE.agendas[0].id;
+        toast('Template deleted');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 async function setActiveAgenda() {
@@ -1625,14 +1693,21 @@ async function runScheduleNow(id) {
   } catch(e) { toast(e.message, 'err'); }
 }
 
-async function deleteSchedule(id) {
-  if (!confirm('Delete this schedule?')) return;
-  try {
-    var res = await api('/api/schedules/' + encodeURIComponent(id), { method:'DELETE' });
-    STATE.schedules = res.schedules;
-    toast('Schedule deleted');
-    renderAll();
-  } catch(e) { toast(e.message, 'err'); }
+function deleteSchedule(id) {
+  showConfirm({
+    title: 'Delete Scheduled Call',
+    message: 'This schedule will stop calling automatically and cannot be undone.',
+    okText: 'Delete Schedule',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        var res = await api('/api/schedules/' + encodeURIComponent(id), { method:'DELETE' });
+        STATE.schedules = res.schedules;
+        toast('Schedule deleted');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 /* ---------- VOICE & SETTINGS ---------- */
@@ -1778,14 +1853,21 @@ async function summarizeCall(sid) {
   } catch(e) { toast(e.message, 'err'); }
 }
 
-async function removeCallLog(sid) {
-  if (!confirm('Delete this call log and transcript?')) return;
-  try {
-    await api('/api/calls/' + encodeURIComponent(sid), { method:'DELETE' });
-    STATE.calls = STATE.calls.filter(function(c){ return c.callSid !== sid; });
-    toast('Call log deleted');
-    renderAll();
-  } catch(e) { toast(e.message, 'err'); }
+function removeCallLog(sid) {
+  showConfirm({
+    title: 'Delete Call Log',
+    message: 'This will permanently delete the call record, summary, and transcript.',
+    okText: 'Delete Call',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        await api('/api/calls/' + encodeURIComponent(sid), { method:'DELETE' });
+        STATE.calls = STATE.calls.filter(function(c){ return c.callSid !== sid; });
+        toast('Call log deleted');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 function exportCallsJson() {
@@ -1877,26 +1959,34 @@ function renderCustomWebhooks() {
   }).join('');
 }
 
-async function addCustomWebhook() {
-  var name = prompt('Webhook name (e.g. Notion Log, Discord Alerts, Zapier):');
-  if (!name) return;
-  var url = prompt('Webhook POST URL (https://...):');
-  if (!url) return;
-  var next = (STATE.integrations.webhooks || []).slice();
-  next.push({
-    id: 'wh_' + Date.now().toString(36),
-    name: name.trim(),
-    kind: 'custom',
-    url: url.trim(),
-    enabled: true,
-    events: ['call.completed','call.summary']
+function addCustomWebhook() {
+  openModal({
+    title: 'Add Custom Webhook',
+    message: 'Connect Notion, Google Sheets, Slack, Discord, Zapier, Make, or any HTTP endpoint.',
+    bodyHtml:
+      '<div class="field"><label>Webhook Name</label><input type="text" id="mWhName" placeholder="e.g. Notion Call Log" /></div>' +
+      '<div class="field"><label>Platform Type</label><select id="mWhKind"><option value="custom">custom</option><option value="n8n">n8n</option><option value="instagram">instagram</option><option value="youtube">youtube</option><option value="whatsapp">whatsapp</option><option value="telegram">telegram</option></select></div>' +
+      '<div class="field"><label>POST URL</label><input type="url" id="mWhUrl" placeholder="https://..." /></div>',
+    okText: 'Add Webhook',
+    onConfirm: function() {
+      var name = document.getElementById('mWhName').value.trim();
+      var url = document.getElementById('mWhUrl').value.trim();
+      var kind = document.getElementById('mWhKind').value;
+      if (!name || !url) { setModalError('Enter both a name and a valid webhook URL.'); return false; }
+      var next = (STATE.integrations.webhooks || []).slice();
+      next.push({
+        id: 'wh_' + Date.now().toString(36),
+        name: name,
+        kind: kind,
+        url: url,
+        enabled: true,
+        events: ['call.completed','call.summary']
+      });
+      api('/api/integrations', { method:'PUT', body: JSON.stringify({ webhooks: next }) })
+        .then(function(res){ STATE.integrations = res.integrations; toast('Webhook added'); renderEcosystem(); })
+        .catch(function(e){ toast(e.message, 'err'); });
+    }
   });
-  try {
-    var res = await api('/api/integrations', { method:'PUT', body: JSON.stringify({ webhooks: next }) });
-    STATE.integrations = res.integrations;
-    toast('Webhook added');
-    renderEcosystem();
-  } catch(e) { toast(e.message, 'err'); }
 }
 
 async function toggleCustomWebhook(i, enabled) {
@@ -1909,16 +1999,23 @@ async function toggleCustomWebhook(i, enabled) {
   } catch(e) { toast(e.message, 'err'); }
 }
 
-async function deleteCustomWebhook(i) {
-  if (!confirm('Delete this webhook?')) return;
-  var next = STATE.integrations.webhooks.slice();
-  next.splice(i, 1);
-  try {
-    var res = await api('/api/integrations', { method:'PUT', body: JSON.stringify({ webhooks: next }) });
-    STATE.integrations = res.integrations;
-    toast('Webhook removed');
-    renderAll();
-  } catch(e) { toast(e.message, 'err'); }
+function deleteCustomWebhook(i) {
+  showConfirm({
+    title: 'Delete Webhook',
+    message: 'This outbound webhook endpoint will stop receiving events immediately.',
+    okText: 'Delete Webhook',
+    danger: true,
+    onConfirm: async function() {
+      var next = STATE.integrations.webhooks.slice();
+      next.splice(i, 1);
+      try {
+        var res = await api('/api/integrations', { method:'PUT', body: JSON.stringify({ webhooks: next }) });
+        STATE.integrations = res.integrations;
+        toast('Webhook removed');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 async function testCustomWebhook(id) {
@@ -2098,14 +2195,21 @@ async function deleteCtx(id) {
   } catch(e) { toast(e.message, 'err'); }
 }
 
-async function clearUnpinnedContext() {
-  if (!confirm('Clear all unpinned context items?')) return;
-  try {
-    var res = await api('/api/context/clear', { method:'POST' });
-    STATE.context = res.items;
-    toast('Cleared unpinned items');
-    renderAll();
-  } catch(e) { toast(e.message, 'err'); }
+function clearUnpinnedContext() {
+  showConfirm({
+    title: 'Clear Unpinned Context',
+    message: 'All unpinned live context notes will be removed. Pinned notes will be kept.',
+    okText: 'Clear Notes',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        var res = await api('/api/context/clear', { method:'POST' });
+        STATE.context = res.items;
+        toast('Cleared unpinned items');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 /* ---------- USERS & ROLES ---------- */
@@ -2177,25 +2281,45 @@ async function toggleUserActive(id, active) {
   } catch(e) { toast(e.message, 'err'); refreshAll(); }
 }
 
-async function resetUserPassword(id) {
-  var pw = prompt('Enter new password (minimum 8 characters):');
-  if (!pw) return;
-  if (pw.length < 8) return toast('Password must be at least 8 characters', 'err');
-  try {
-    var res = await api('/api/users/' + encodeURIComponent(id), { method:'PUT', body: JSON.stringify({ password: pw }) });
-    STATE.users = res.users;
-    toast('Password reset successfully');
-  } catch(e) { toast(e.message, 'err'); }
+function resetUserPassword(id) {
+  var u = STATE.users.find(function(x){ return x.id === id; });
+  openModal({
+    title: 'Reset Password',
+    message: 'Set a new password for ' + (u ? u.email : 'this user') + '.',
+    bodyHtml:
+      '<div class="field"><label>New Password (minimum 8 characters)</label>' +
+      '<input type="password" id="mNewPw" placeholder="Enter new strong password" autocomplete="new-password" /></div>' +
+      '<div class="field"><label>Confirm Password</label>' +
+      '<input type="password" id="mNewPw2" placeholder="Re-enter new password" autocomplete="new-password" /></div>',
+    okText: 'Update Password',
+    onConfirm: function() {
+      var pw = document.getElementById('mNewPw').value;
+      var pw2 = document.getElementById('mNewPw2').value;
+      if (pw.length < 8) { setModalError('Password must be at least 8 characters.'); return false; }
+      if (pw !== pw2) { setModalError('Passwords do not match.'); return false; }
+      api('/api/users/' + encodeURIComponent(id), { method:'PUT', body: JSON.stringify({ password: pw }) })
+        .then(function(res){ STATE.users = res.users; toast('Password reset successfully'); })
+        .catch(function(e){ toast(e.message, 'err'); });
+    }
+  });
 }
 
-async function deleteUser(id) {
-  if (!confirm('Delete this user permanently? Their active sessions will stop working immediately.')) return;
-  try {
-    var res = await api('/api/users/' + encodeURIComponent(id), { method:'DELETE' });
-    STATE.users = res.users;
-    toast('User deleted');
-    renderAll();
-  } catch(e) { toast(e.message, 'err'); }
+function deleteUser(id) {
+  var u = STATE.users.find(function(x){ return x.id === id; });
+  showConfirm({
+    title: 'Delete User',
+    message: 'Delete ' + (u ? u.email : 'this user') + ' permanently? Their active sessions will stop working immediately.',
+    okText: 'Delete User',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        var res = await api('/api/users/' + encodeURIComponent(id), { method:'DELETE' });
+        STATE.users = res.users;
+        toast('User deleted');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 /* ---------- API & SECURITY ---------- */
@@ -2216,14 +2340,21 @@ function renderApi() {
     'curl "' + STATE.workerOrigin + '/api/calls" -H "X-API-Key: ' + key + '"';
 }
 
-async function rotateApiKey() {
-  if (!confirm('Rotate integration key? Existing n8n/webhook callers will need the new key.')) return;
-  try {
-    var res = await api('/api/integrations/rotate-key', { method:'POST' });
-    STATE.integrations = res.integrations;
-    toast('New integration key generated');
-    renderAll();
-  } catch(e) { toast(e.message, 'err'); }
+function rotateApiKey() {
+  showConfirm({
+    title: 'Rotate Integration API Key',
+    message: 'Existing n8n, Telegram, Instagram, and webhook callers using the old key will stop working until updated.',
+    okText: 'Rotate Key',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        var res = await api('/api/integrations/rotate-key', { method:'POST' });
+        STATE.integrations = res.integrations;
+        toast('New integration key generated');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 async function exportBackup() {

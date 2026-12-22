@@ -53,7 +53,7 @@ Your phone rings. On a trial you'll hear a short Twilio message first and may ne
 
 ## 5. Admin Dashboard & Ecosystem Control Center
 
-Open your dashboard in any browser (desktop or mobile) and sign in with **Email & Password** (or your `CALL_TOKEN` for initial setup/recovery):
+Open your dashboard in any browser (desktop or mobile) and sign in with **Email & Password**:
 
 ```
 https://<your-worker>.workers.dev/admin
