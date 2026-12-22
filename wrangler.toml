@@ -25,6 +25,7 @@ CALL_PURPOSE = "a friendly daily check-in: ask how my day went, what I got done,
 # Set these in the Cloudflare dashboard (Worker > Settings > Variables and Secrets), not here:
 #   Text:   MY_PHONE_NUMBER, TWILIO_FROM_NUMBER, TWILIO_ACCOUNT_SID, TWILIO_API_KEY_SID
 #   Secret: ANTHROPIC_API_KEY, TWILIO_API_KEY_SECRET, CALL_TOKEN
+#   Optional secrets (for email+password login on /admin): ADMIN_EMAIL, ADMIN_PASSWORD
 #   Optional text: WORKER_URL (auto-captured once you sign in to /admin)
 #   Optional secret: CALL_AGENDA (imported automatically as your default template)
 

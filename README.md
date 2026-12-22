@@ -53,11 +53,17 @@ Your phone rings. On a trial you'll hear a short Twilio message first and may ne
 
 ## 5. Admin Dashboard & Ecosystem Control Center
 
-Open your dashboard in any browser (desktop or mobile) and sign in with your `CALL_TOKEN`:
+Open your dashboard in any browser (desktop or mobile) and sign in with **Email & Password** (or your `CALL_TOKEN` for initial setup/recovery):
 
 ```
 https://<your-worker>.workers.dev/admin
 ```
+
+To seed your initial admin account securely without committing passwords to git, add two **Secrets** in Cloudflare (**Worker → Settings → Variables and Secrets**):
+- `ADMIN_EMAIL` (e.g. `you@example.com`)
+- `ADMIN_PASSWORD` (your strong password)
+
+Once signed in, open **Users & Roles** to add additional `admin`, `editor`, or `viewer` accounts (stored as salted PBKDF2-SHA256 hashes in Cloudflare KV).
 
 From `/admin` you can manage everything live (stored in Cloudflare KV — no redeploy needed):
 - **Agendas & Checklists** — create multiple templates, reorder checklist items, override voice/persona/language per template, and launch instant calls.

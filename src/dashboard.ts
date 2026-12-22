@@ -4,22 +4,26 @@ export function renderLoginPage(): string {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Claude Calls You — Admin Login</title>
+<title>Claude Calls You — Sign In</title>
 <style>
-  :root{--bg:#0b0f17;--card:#121826;--border:#233047;--text:#e6edf7;--muted:#93a4bd;--accent:#6366f1;--accent2:#818cf8;--danger:#f43f5e}
+  :root{--bg:#0b0f17;--card:#121826;--border:#233047;--text:#e6edf7;--muted:#93a4bd;--accent:#6366f1;--green:#10b981;--danger:#f43f5e}
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 20% 20%,rgba(99,102,241,.18),transparent 45%),radial-gradient(circle at 80% 80%,rgba(16,185,129,.12),transparent 40%),var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;padding:20px}
-  .card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:34px 30px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 20% 20%,rgba(99,102,241,.2),transparent 45%),radial-gradient(circle at 80% 80%,rgba(16,185,129,.14),transparent 42%),var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;padding:20px}
+  .card{width:100%;max-width:440px;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:34px 30px;box-shadow:0 24px 60px rgba(0,0,0,.48)}
   .brand{display:flex;align-items:center;gap:12px;margin-bottom:22px}
-  .logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#6366f1,#10b981);display:grid;place-items:center;font-size:20px;font-weight:700;color:#fff}
-  h1{font-size:20px;margin:0}
+  .logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,#6366f1,#10b981);display:grid;place-items:center;font-size:19px;font-weight:800;color:#fff}
+  h1{font-size:21px;margin:0}
   .sub{color:var(--muted);font-size:13px;margin:2px 0 0}
-  label{display:block;font-size:13px;color:var(--muted);margin:18px 0 8px}
-  input{width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:#0c121e;color:var(--text);font-size:14px;outline:none;transition:border-color .15s}
+  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#0c121e;border:1px solid var(--border);border-radius:11px;padding:4px;margin-bottom:18px}
+  .tab{border:0;background:transparent;color:var(--muted);padding:8px 10px;border-radius:8px;font-weight:600;font-size:12.5px;cursor:pointer;transition:all .14s}
+  .tab.active{background:rgba(99,102,241,.2);color:#fff}
+  label{display:block;font-size:12.5px;color:var(--muted);margin:14px 0 6px;font-weight:600}
+  input{width:100%;padding:11px 13px;border-radius:10px;border:1px solid var(--border);background:#0c121e;color:var(--text);font-size:14px;outline:none;transition:border-color .15s}
   input:focus{border-color:var(--accent)}
-  button{width:100%;margin-top:16px;padding:12px;border:0;border-radius:10px;background:linear-gradient(135deg,var(--accent),#4f46e5);color:#fff;font-size:14px;font-weight:600;cursor:pointer;transition:transform .1s,opacity .15s}
-  button:hover{opacity:.95}
-  button:active{transform:scale(.99)}
+  .submit{width:100%;margin-top:18px;padding:12px;border:0;border-radius:10px;background:linear-gradient(135deg,var(--accent),#4f46e5);color:#fff;font-size:14px;font-weight:600;cursor:pointer;transition:transform .1s,opacity .15s}
+  .submit:hover{opacity:.95}
+  .submit:active{transform:scale(.99)}
+  .submit:disabled{opacity:.6;cursor:not-allowed}
   .err{margin-top:12px;font-size:13px;color:var(--danger);min-height:18px}
   .hint{margin-top:18px;font-size:12px;color:var(--muted);line-height:1.5;border-top:1px solid var(--border);padding-top:14px}
 </style>
@@ -33,32 +37,55 @@ export function renderLoginPage(): string {
         <p class="sub">AI Calling Command Center</p>
       </div>
     </div>
+    <div class="tabs">
+      <button type="button" class="tab active" id="tabEmail" onclick="setMode('email')">Email &amp; Password</button>
+      <button type="button" class="tab" id="tabToken" onclick="setMode('token')">CALL_TOKEN</button>
+    </div>
     <form id="loginForm">
-      <label for="token">Enter your CALL_TOKEN</label>
-      <input id="token" type="password" placeholder="Your Cloudflare CALL_TOKEN secret" autocomplete="current-password" required />
-      <button type="submit" id="btn">Sign in to Dashboard</button>
+      <div id="emailFields">
+        <label for="email">Email Address</label>
+        <input id="email" type="email" placeholder="you@example.com" autocomplete="username" />
+        <label for="password">Password</label>
+        <input id="password" type="password" placeholder="Enter your password" autocomplete="current-password" />
+      </div>
+      <div id="tokenFields" style="display:none">
+        <label for="token">Master CALL_TOKEN</label>
+        <input id="token" type="password" placeholder="Your Cloudflare CALL_TOKEN secret" autocomplete="off" />
+      </div>
+      <button type="submit" class="submit" id="btn">Sign in to Dashboard</button>
       <div class="err" id="err"></div>
     </form>
-    <div class="hint">Your token is verified server-side and stored only as an encrypted HttpOnly session cookie. It is never exposed in browser logs or webhooks.</div>
+    <div class="hint">Passwords are verified using salted PBKDF2-SHA256 hashes and sessions are stored as HttpOnly server-side cookies. Use <strong>CALL_TOKEN</strong> only for emergency recovery or initial setup.</div>
   </div>
 <script>
+var loginMode = 'email';
+function setMode(m) {
+  loginMode = m;
+  document.getElementById('tabEmail').classList.toggle('active', m === 'email');
+  document.getElementById('tabToken').classList.toggle('active', m === 'token');
+  document.getElementById('emailFields').style.display = m === 'email' ? 'block' : 'none';
+  document.getElementById('tokenFields').style.display = m === 'token' ? 'block' : 'none';
+  document.getElementById('err').textContent = '';
+}
 document.getElementById('loginForm').addEventListener('submit', async function(e) {
   e.preventDefault();
   var btn = document.getElementById('btn');
   var err = document.getElementById('err');
   err.textContent = '';
   btn.disabled = true;
-  btn.textContent = 'Verifying...';
+  btn.textContent = 'Signing in...';
   try {
-    var token = document.getElementById('token').value.trim();
+    var payload = loginMode === 'email'
+      ? { email: document.getElementById('email').value.trim(), password: document.getElementById('password').value }
+      : { token: document.getElementById('token').value.trim() };
     var res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ token: token })
+      body: JSON.stringify(payload)
     });
     if (!res.ok) {
       var data = await res.json().catch(function(){ return {}; });
-      err.textContent = data.error || 'Invalid CALL_TOKEN.';
+      err.textContent = data.error || 'Invalid credentials.';
       btn.disabled = false;
       btn.textContent = 'Sign in to Dashboard';
       return;
@@ -279,9 +306,17 @@ export function renderDashboardPage(): string {
       <button class="nav-btn" data-view="history"><span class="ico">&#9742;</span>Call History<span class="nav-badge" id="navCallCount">0</span></button>
       <button class="nav-btn" data-view="ecosystem"><span class="ico">&#10022;</span>Ecosystem Hub</button>
       <button class="nav-btn" data-view="context"><span class="ico">&#9889;</span>Live Context Feed<span class="nav-badge" id="navCtxCount">0</span></button>
-      <button class="nav-btn" data-view="api"><span class="ico">&#128273;</span>API &amp; Security</button>
+      <button class="nav-btn" data-view="users" id="navUsersBtn"><span class="ico">&#128101;</span>Users &amp; Roles<span class="nav-badge" id="navUserCount">0</span></button>
+      <button class="nav-btn" data-view="api" id="navApiBtn"><span class="ico">&#128273;</span>API &amp; Security</button>
     </nav>
     <div class="sidebar-foot">
+      <div style="padding:8px 10px;background:#111928;border:1px solid var(--border);border-radius:10px">
+        <div class="row-between" style="gap:6px">
+          <strong style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="meName">Admin</strong>
+          <span class="badge b-blue" id="meRole">admin</span>
+        </div>
+        <div style="font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px" id="meEmail">—</div>
+      </div>
       <div class="pill-live"><span class="dot green"></span><span id="sideStatus">Worker Online</span></div>
       <button class="btn btn-sm" onclick="logout()">Sign Out</button>
     </div>
@@ -990,6 +1025,52 @@ export function renderDashboardPage(): string {
         </div>
       </section>
 
+      <!-- USERS & ROLES -->
+      <section class="view" id="view-users">
+        <div class="grid g-main-side">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">Dashboard Users</h3>
+                <p class="card-sub">Manage team accounts, roles, passwords, and instant revocation</p>
+              </div>
+            </div>
+            <div id="usersList"></div>
+          </div>
+
+          <div class="card">
+            <h3 class="card-title mb">Add New User</h3>
+            <div class="field">
+              <label>Full Name</label>
+              <input type="text" id="usrName" placeholder="e.g. Rahul Sharma" />
+            </div>
+            <div class="field">
+              <label>Email Address</label>
+              <input type="text" id="usrEmail" placeholder="rahul@example.com" />
+            </div>
+            <div class="field">
+              <label>Password (min 8 characters)</label>
+              <input type="password" id="usrPassword" placeholder="Strong password" />
+            </div>
+            <div class="field">
+              <label>Role</label>
+              <select id="usrRole">
+                <option value="editor">editor — Calls, agendas, schedules, context</option>
+                <option value="viewer">viewer — Read-only overview &amp; history</option>
+                <option value="admin">admin — Full access including users &amp; keys</option>
+              </select>
+            </div>
+            <button class="btn btn-primary" style="width:100%" onclick="createUser()">+ Add User</button>
+            <div class="divider"></div>
+            <div style="font-size:12px;color:var(--muted);line-height:1.6">
+              <div><span class="badge b-blue">admin</span> Full control, users, API keys, backups, integrations</div>
+              <div style="margin-top:6px"><span class="badge b-green">editor</span> Trigger calls, manage agendas/schedules/context</div>
+              <div style="margin-top:6px"><span class="badge b-muted">viewer</span> Read-only access to metrics, transcripts &amp; YT stats</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- API & SECURITY -->
       <section class="view" id="view-api">
         <div class="grid g-2">
@@ -1044,6 +1125,8 @@ var STATE = {
   integrations: null,
   calls: [],
   context: [],
+  users: [],
+  currentUser: null,
   youtubeSnapshot: null,
   selectedAgendaId: null,
   schedDays: [1,2,3,4,5],
@@ -1058,6 +1141,7 @@ var VIEW_META = {
   history: ['Call History & Transcripts', 'Review conversations, agenda progress, and AI summaries'],
   ecosystem: ['Ecosystem Hub', 'Connect n8n, Telegram, WhatsApp, YouTube, Instagram & webhooks'],
   context: ['Live Context Feed', 'Dynamic notes injected straight into Claude during calls'],
+  users: ['Users & Roles', 'Add accounts, assign permissions, and manage access'],
   api: ['API & Security', 'Integration keys, cURL snippets, and full config backups']
 };
 
@@ -1142,6 +1226,8 @@ async function refreshAll() {
     STATE.integrations = boot.integrations;
     STATE.calls = boot.calls;
     STATE.context = boot.context;
+    STATE.users = boot.users || [];
+    STATE.currentUser = boot.currentUser || null;
     STATE.youtubeSnapshot = boot.youtubeSnapshot;
     if (!STATE.selectedAgendaId || !STATE.agendas.some(function(a){ return a.id === STATE.selectedAgendaId; })) {
       STATE.selectedAgendaId = STATE.settings.activeAgendaId || (STATE.agendas[0] && STATE.agendas[0].id);
@@ -1158,7 +1244,18 @@ function renderAll() {
   document.getElementById('navSchedCount').textContent = STATE.schedules.filter(function(s){ return s.enabled; }).length;
   document.getElementById('navCallCount').textContent = STATE.calls.length;
   document.getElementById('navCtxCount').textContent = STATE.context.filter(function(c){ return c.enabled; }).length;
+  document.getElementById('navUserCount').textContent = STATE.users.length;
   document.getElementById('schedTzBadge').textContent = 'Timezone: ' + (STATE.settings.timezone || 'Asia/Kolkata');
+
+  var me = STATE.currentUser;
+  if (me) {
+    document.getElementById('meName').textContent = me.name || 'User';
+    document.getElementById('meEmail').textContent = me.email || '';
+    document.getElementById('meRole').textContent = me.role || 'admin';
+    var isAdm = me.role === 'admin';
+    document.getElementById('navUsersBtn').style.display = isAdm ? 'flex' : 'none';
+    document.getElementById('navApiBtn').style.display = isAdm ? 'flex' : 'none';
+  }
 
   renderOverview();
   renderAgendaList();
@@ -1169,6 +1266,7 @@ function renderAll() {
   renderHistory();
   renderEcosystem();
   renderContext();
+  renderUsers();
   renderApi();
 }
 
@@ -2006,6 +2104,96 @@ async function clearUnpinnedContext() {
     var res = await api('/api/context/clear', { method:'POST' });
     STATE.context = res.items;
     toast('Cleared unpinned items');
+    renderAll();
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+/* ---------- USERS & ROLES ---------- */
+function renderUsers() {
+  var wrap = document.getElementById('usersList');
+  if (!wrap) return;
+  if (!STATE.currentUser || STATE.currentUser.role !== 'admin') {
+    wrap.innerHTML = '<div class="empty">Only admins can manage users.</div>';
+    return;
+  }
+  if (!STATE.users.length) {
+    wrap.innerHTML = '<div class="empty">No email/password accounts yet. Add your first admin account on the right!</div>';
+    return;
+  }
+  wrap.innerHTML = STATE.users.map(function(u){
+    var rCls = u.role === 'admin' ? 'b-blue' : (u.role === 'editor' ? 'b-green' : 'b-muted');
+    return '<div class="list-item" style="cursor:default">' +
+      '<div class="grow">' +
+        '<div class="row"><strong>' + esc(u.name) + '</strong><span class="badge ' + rCls + '">' + esc(u.role) + '</span>' +
+        (u.active ? '' : '<span class="badge b-red">Disabled</span>') + '</div>' +
+        '<div style="font-size:12px;color:var(--muted);margin-top:4px">' + esc(u.email) + '</div>' +
+        '<div style="font-size:11px;color:var(--dim);margin-top:3px">Last login: ' + esc(u.lastLoginAt ? fmtDate(u.lastLoginAt) : 'Never') + '</div>' +
+      '</div>' +
+      '<div class="row">' +
+        '<select style="width:100px;padding:5px 7px" onchange="changeUserRole(\\'' + esc(u.id) + '\\',this.value)">' +
+          '<option value="admin"' + (u.role === 'admin' ? ' selected' : '') + '>admin</option>' +
+          '<option value="editor"' + (u.role === 'editor' ? ' selected' : '') + '>editor</option>' +
+          '<option value="viewer"' + (u.role === 'viewer' ? ' selected' : '') + '>viewer</option>' +
+        '</select>' +
+        '<label class="switch"><input type="checkbox" ' + (u.active ? 'checked' : '') + ' onchange="toggleUserActive(\\'' + esc(u.id) + '\\',this.checked)" /></label>' +
+        '<button class="btn btn-sm" onclick="resetUserPassword(\\'' + esc(u.id) + '\\')">Reset PW</button>' +
+        '<button class="btn btn-sm btn-danger" onclick="deleteUser(\\'' + esc(u.id) + '\\')">Delete</button>' +
+      '</div></div>';
+  }).join('');
+}
+
+async function createUser() {
+  var name = document.getElementById('usrName').value.trim();
+  var email = document.getElementById('usrEmail').value.trim();
+  var password = document.getElementById('usrPassword').value;
+  var role = document.getElementById('usrRole').value;
+  if (!name || !email || password.length < 8) return toast('Enter name, valid email, and password (8+ chars)', 'err');
+  try {
+    var res = await api('/api/users', { method:'POST', body: JSON.stringify({ name: name, email: email, password: password, role: role }) });
+    STATE.users = res.users;
+    document.getElementById('usrName').value = '';
+    document.getElementById('usrEmail').value = '';
+    document.getElementById('usrPassword').value = '';
+    toast('User added: ' + email);
+    renderAll();
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+async function changeUserRole(id, role) {
+  try {
+    var res = await api('/api/users/' + encodeURIComponent(id), { method:'PUT', body: JSON.stringify({ role: role }) });
+    STATE.users = res.users;
+    toast('Role updated to ' + role);
+    renderAll();
+  } catch(e) { toast(e.message, 'err'); refreshAll(); }
+}
+
+async function toggleUserActive(id, active) {
+  try {
+    var res = await api('/api/users/' + encodeURIComponent(id), { method:'PUT', body: JSON.stringify({ active: active }) });
+    STATE.users = res.users;
+    toast(active ? 'User enabled' : 'User disabled');
+    renderAll();
+  } catch(e) { toast(e.message, 'err'); refreshAll(); }
+}
+
+async function resetUserPassword(id) {
+  var pw = prompt('Enter new password (minimum 8 characters):');
+  if (!pw) return;
+  if (pw.length < 8) return toast('Password must be at least 8 characters', 'err');
+  try {
+    var res = await api('/api/users/' + encodeURIComponent(id), { method:'PUT', body: JSON.stringify({ password: pw }) });
+    STATE.users = res.users;
+    toast('Password reset successfully');
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+async function deleteUser(id) {
+  if (!confirm('Delete this user permanently? Their active sessions will stop working immediately.')) return;
+  try {
+    var res = await api('/api/users/' + encodeURIComponent(id), { method:'DELETE' });
+    STATE.users = res.users;
+    toast('User deleted');
     renderAll();
   } catch(e) { toast(e.message, 'err'); }
 }

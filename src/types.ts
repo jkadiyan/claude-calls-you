@@ -8,6 +8,8 @@ export interface Env {
   MY_PHONE_NUMBER: string;
   WORKER_URL?: string;
   CALL_TOKEN: string;
+  ADMIN_EMAIL?: string;
+  ADMIN_PASSWORD?: string;
   CLAUDE_MODEL: string;
   CALL_LANGUAGE: string;
   SPEECH_MODEL?: string;
@@ -307,6 +309,41 @@ export interface CallMeta {
 export interface SecurityKeys {
   integrationKey: string;
   createdAt: string;
+}
+
+export type UserRole = "admin" | "editor" | "viewer";
+
+export interface DashboardUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  active: boolean;
+  passwordHash: string;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt?: string;
+}
+
+export interface PublicUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt?: string;
+}
+
+export interface AuthSession {
+  userId: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  isTokenOwner?: boolean;
+  createdAt: string;
+  expiresAt: string;
 }
 
 export const PERSONA_PRESETS: Record<string, string> = {

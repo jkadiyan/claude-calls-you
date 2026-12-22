@@ -1,12 +1,15 @@
 import {
   AgendaTemplate,
   AppSettings,
+  AuthSession,
   CallLog,
   CallMeta,
   CallSchedule,
   ContextItem,
+  DashboardUser,
   Env,
   IntegrationsConfig,
+  PublicUser,
   RuntimeEnv,
   YouTubeSnapshot,
 } from "./types";
@@ -17,6 +20,8 @@ const KEYS = {
   schedules: "cfg:schedules",
   integrations: "cfg:integrations",
   context: "cfg:context",
+  users: "cfg:users",
+  session: (hash: string) => `sess:${hash}`,
   youtubeSnapshot: "cache:youtube_snapshot",
   callIndex: "calllogs:index",
   callLog: (sid: string) => `calllog:${sid}`,
@@ -551,4 +556,165 @@ export function clampInt(v: number, min: number, max: number): number {
 export function clampNum(v: number, min: number, max: number): number {
   if (!Number.isFinite(v)) return min;
   return Math.max(min, Math.min(max, v));
+}
+
+// ---------- Users, Passwords (PBKDF2-SHA256) & Sessions ----------
+
+const PBKDF2_ITERATIONS = 100_000;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: PBKDF2_ITERATIONS },
+    key,
+    256,
+  );
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(bits))}`;
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  if (!stored || !password) return false;
+  const parts = stored.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = Number(parts[1]);
+  const salt = hexToBytes(parts[2]);
+  const expectedHex = parts[3];
+  if (!Number.isFinite(iterations) || iterations < 10_000 || salt.length < 8) return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+    key,
+    256,
+  );
+  return safeEqual(bytesToHex(new Uint8Array(bits)), expectedHex);
+}
+
+export function sanitizeUser(u: DashboardUser): PublicUser {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    active: u.active,
+    createdAt: u.createdAt,
+    updatedAt: u.updatedAt,
+    lastLoginAt: u.lastLoginAt,
+  };
+}
+
+export async function getUsers(env: Env): Promise<DashboardUser[]> {
+  const raw = await env.CALLS.get(KEYS.users);
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw) as DashboardUser[];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUsers(env: Env, users: DashboardUser[]): Promise<DashboardUser[]> {
+  await env.CALLS.put(KEYS.users, JSON.stringify(users));
+  return users;
+}
+
+export async function ensureEnvSeedAdmin(env: Env): Promise<DashboardUser[]> {
+  const users = await getUsers(env);
+  const email = (env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const password = env.ADMIN_PASSWORD || "";
+  if (!email || !password) return users;
+  const existing = users.find((u) => u.email.toLowerCase() === email);
+  if (existing) return users;
+  const now = new Date().toISOString();
+  const admin: DashboardUser = {
+    id: uid("usr"),
+    name: "Admin",
+    email,
+    role: "admin",
+    active: true,
+    passwordHash: await hashPassword(password),
+    createdAt: now,
+    updatedAt: now,
+  };
+  users.unshift(admin);
+  await saveUsers(env, users);
+  return users;
+}
+
+export async function createSession(
+  env: Env,
+  session: Omit<AuthSession, "createdAt" | "expiresAt">,
+  ttlDays = 30,
+): Promise<{ rawToken: string; session: AuthSession }> {
+  const rawToken = randomToken("ses");
+  const tokenHash = await sha256Hex(rawToken);
+  const now = Date.now();
+  const full: AuthSession = {
+    ...session,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ttlDays * 86400_000).toISOString(),
+  };
+  await env.CALLS.put(KEYS.session(tokenHash), JSON.stringify(full), {
+    expirationTtl: ttlDays * 86400,
+  });
+  return { rawToken, session: full };
+}
+
+export async function getSessionByRawToken(
+  env: Env,
+  rawToken: string,
+): Promise<AuthSession | null> {
+  if (!rawToken) return null;
+  const tokenHash = await sha256Hex(rawToken);
+  const raw = await env.CALLS.get(KEYS.session(tokenHash));
+  if (!raw) return null;
+  try {
+    const sess = JSON.parse(raw) as AuthSession;
+    if (Date.parse(sess.expiresAt) <= Date.now()) {
+      await env.CALLS.delete(KEYS.session(tokenHash));
+      return null;
+    }
+    if (!sess.isTokenOwner) {
+      const users = await getUsers(env);
+      const user = users.find((u) => u.id === sess.userId);
+      if (!user || !user.active) return null;
+      return { ...sess, role: user.role, name: user.name, email: user.email };
+    }
+    return sess;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteSessionByRawToken(env: Env, rawToken: string): Promise<void> {
+  if (!rawToken) return;
+  const tokenHash = await sha256Hex(rawToken);
+  await env.CALLS.delete(KEYS.session(tokenHash));
 }

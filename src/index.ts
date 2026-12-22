@@ -10,38 +10,49 @@ import {
 import { runDueSchedules } from "./scheduler";
 import {
   buildRuntimeEnv,
+  createSession,
   deleteCallLog,
+  deleteSessionByRawToken,
+  ensureEnvSeedAdmin,
   ensureWorkerUrlSaved,
   getAgendas,
   getCallLog,
   getContextItems,
   getIntegrations,
   getSchedules,
+  getSessionByRawToken,
   getSettings,
+  getUsers,
   getYouTubeSnapshot,
+  hashPassword,
   listCallLogs,
   randomToken,
   resolveSecretUpdate,
   safeEqual,
   sanitizeIntegrationsForClient,
+  sanitizeUser,
   saveAgendas,
   saveCallLog,
   saveContextItems,
   saveIntegrations,
   saveSchedules,
   saveSettings,
-  sessionKey,
+  saveUsers,
   uid,
+  verifyPassword,
 } from "./store";
 import {
   AgendaTemplate,
+  AuthSession,
   CallEvent,
   CallOverride,
   CallSchedule,
   ContextItem,
+  DashboardUser,
   Env,
   IntegrationsConfig,
   RuntimeEnv,
+  UserRole,
 } from "./types";
 import {
   handleStatusCallback,
@@ -94,21 +105,37 @@ async function readJson<T = Record<string, unknown>>(request: Request): Promise<
   }
 }
 
-async function isAdminAuthorized(request: Request, env: Env): Promise<boolean> {
-  const expectedSession = await sessionKey(env.CALL_TOKEN);
+async function getAdminSession(request: Request, env: Env): Promise<AuthSession | null> {
   const cookieVal = parseCookie(request.headers.get("Cookie"), SESSION_COOKIE);
-  if (cookieVal && safeEqual(cookieVal, expectedSession)) return true;
+  if (cookieVal) {
+    const sess = await getSessionByRawToken(env, cookieVal);
+    if (sess) return sess;
+  }
 
   const auth = request.headers.get("Authorization") || "";
   if (auth.startsWith("Bearer ")) {
     const tok = auth.slice(7).trim();
-    if (tok && safeEqual(tok, env.CALL_TOKEN)) return true;
+    if (tok && safeEqual(tok, env.CALL_TOKEN)) {
+      return {
+        userId: "owner",
+        email: (env.ADMIN_EMAIL || "token-owner@local").trim(),
+        name: "Owner (CALL_TOKEN)",
+        role: "admin",
+        isTokenOwner: true,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      };
+    }
   }
-  return false;
+  return null;
+}
+
+function hasRole(session: AuthSession, allowed: UserRole[]): boolean {
+  return allowed.includes(session.role);
 }
 
 async function isIntegrationAuthorized(request: Request, env: Env): Promise<boolean> {
-  if (await isAdminAuthorized(request, env)) return true;
+  if (await getAdminSession(request, env)) return true;
   const apiKey = (request.headers.get("X-API-Key") || "").trim();
   const auth = request.headers.get("Authorization") || "";
   const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
@@ -140,17 +167,55 @@ async function handleApi(
 
   // ---------- Auth ----------
   if (path === "/api/auth/login" && method === "POST") {
-    const body = await readJson<{ token?: string }>(request);
-    const candidate = (body.token || "").trim();
-    if (!candidate || !safeEqual(candidate, env.CALL_TOKEN)) {
-      return json({ error: "Invalid CALL_TOKEN." }, 401);
+    const body = await readJson<{ email?: string; password?: string; token?: string }>(request);
+
+    // Token login (emergency recovery / initial setup)
+    if (body.token && !body.email) {
+      const candidate = body.token.trim();
+      if (!candidate || !safeEqual(candidate, env.CALL_TOKEN)) {
+        return json({ error: "Invalid CALL_TOKEN." }, 401);
+      }
+      const { rawToken, session } = await createSession(env, {
+        userId: "owner",
+        email: (env.ADMIN_EMAIL || "token-owner@local").trim(),
+        name: "Owner (CALL_TOKEN)",
+        role: "admin",
+        isTokenOwner: true,
+      });
+      ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
+      return json({ ok: true, user: session }, 200, {
+        "Set-Cookie": sessionCookieHeader(rawToken, isHttps),
+      });
     }
-    const sk = await sessionKey(env.CALL_TOKEN);
+
+    // Email + Password login (PBKDF2-SHA256)
+    const email = (body.email || "").trim().toLowerCase();
+    const password = body.password || "";
+    if (!email || !password) {
+      return json({ error: "Enter both email and password." }, 400);
+    }
+    const users = await ensureEnvSeedAdmin(env);
+    const user = users.find((u) => u.email.toLowerCase() === email);
+    if (!user || !user.active || !(await verifyPassword(password, user.passwordHash))) {
+      return json({ error: "Invalid email or password." }, 401);
+    }
+    user.lastLoginAt = new Date().toISOString();
+    await saveUsers(env, users);
+    const { rawToken, session } = await createSession(env, {
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+    });
     ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
-    return json({ ok: true }, 200, { "Set-Cookie": sessionCookieHeader(sk, isHttps) });
+    return json({ ok: true, user: session }, 200, {
+      "Set-Cookie": sessionCookieHeader(rawToken, isHttps),
+    });
   }
 
   if (path === "/api/auth/logout" && method === "POST") {
+    const cookieVal = parseCookie(request.headers.get("Cookie"), SESSION_COOKIE);
+    if (cookieVal) await deleteSessionByRawToken(env, cookieVal);
     return json({ ok: true }, 200, { "Set-Cookie": sessionCookieHeader("", isHttps, true) });
   }
 
@@ -215,14 +280,30 @@ async function handleApi(
     return json({ calls: await listCallLogs(env, limit) });
   }
 
-  // ---------- Everything below requires Admin session ----------
-  if (!(await isAdminAuthorized(request, env))) {
+  // ---------- Everything below requires authenticated dashboard session ----------
+  const session = await getAdminSession(request, env);
+  if (!session) {
     return json({ error: "Unauthorized." }, 401);
+  }
+
+  // Enforce write permissions: viewers are read-only; editors can operate calls/agendas/schedules/context
+  const isAdminOnly =
+    path.startsWith("/api/users") ||
+    path === "/api/integrations/rotate-key" ||
+    path === "/api/backup" ||
+    (path === "/api/settings" && method === "PUT") ||
+    (path === "/api/integrations" && method === "PUT");
+  if (isAdminOnly && !hasRole(session, ["admin"])) {
+    return json({ error: "Admin permission required." }, 403);
+  }
+  const isReadMethod = method === "GET" || path === "/api/bootstrap";
+  if (!isReadMethod && !hasRole(session, ["admin", "editor"])) {
+    return json({ error: "Viewer role is read-only." }, 403);
   }
 
   if (path === "/api/bootstrap" && method === "GET") {
     ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
-    const [settings, agendas, schedules, integrations, calls, context, youtubeSnapshot] =
+    const [settings, agendas, schedules, integrations, calls, context, youtubeSnapshot, rawUsers] =
       await Promise.all([
         getSettings(env),
         getAgendas(env),
@@ -231,16 +312,127 @@ async function handleApi(
         listCallLogs(env, 50),
         getContextItems(env),
         getYouTubeSnapshot(env),
+        hasRole(session, ["admin"]) ? ensureEnvSeedAdmin(env) : Promise.resolve([] as DashboardUser[]),
       ]);
+    const sanInt = sanitizeIntegrationsForClient(integrations);
+    if (!hasRole(session, ["admin"])) sanInt.integrationKey = "";
     return json({
+      currentUser: {
+        userId: session.userId,
+        name: session.name,
+        email: session.email,
+        role: session.role,
+      },
+      users: hasRole(session, ["admin"]) ? rawUsers.map(sanitizeUser) : [],
       settings,
       agendas,
       schedules,
-      integrations: sanitizeIntegrationsForClient(integrations),
+      integrations: sanInt,
       calls,
       context,
       youtubeSnapshot,
     });
+  }
+
+  // ---------- Users CRUD (admin only) ----------
+  if (path === "/api/users" && method === "GET") {
+    const users = await ensureEnvSeedAdmin(env);
+    return json({ users: users.map(sanitizeUser) });
+  }
+
+  if (path === "/api/users" && method === "POST") {
+    const body = await readJson<{
+      name?: string;
+      email?: string;
+      password?: string;
+      role?: UserRole;
+    }>(request);
+    const name = (body.name || "").trim();
+    const email = (body.email || "").trim().toLowerCase();
+    const password = body.password || "";
+    const role: UserRole =
+      body.role === "admin" || body.role === "editor" || body.role === "viewer"
+        ? body.role
+        : "editor";
+    if (!name || !email || !email.includes("@")) {
+      return json({ error: "Valid name and email are required." }, 400);
+    }
+    if (password.length < 8) {
+      return json({ error: "Password must be at least 8 characters." }, 400);
+    }
+    const users = await ensureEnvSeedAdmin(env);
+    if (users.some((u) => u.email.toLowerCase() === email)) {
+      return json({ error: "A user with this email already exists." }, 409);
+    }
+    const now = new Date().toISOString();
+    const created: DashboardUser = {
+      id: uid("usr"),
+      name,
+      email,
+      role,
+      active: true,
+      passwordHash: await hashPassword(password),
+      createdAt: now,
+      updatedAt: now,
+    };
+    users.push(created);
+    await saveUsers(env, users);
+    return json({ ok: true, user: sanitizeUser(created), users: users.map(sanitizeUser) });
+  }
+
+  if (path.startsWith("/api/users/") && method === "PUT") {
+    const id = decodeURIComponent(path.slice("/api/users/".length));
+    const body = await readJson<{
+      name?: string;
+      role?: UserRole;
+      active?: boolean;
+      password?: string;
+    }>(request);
+    const users = await ensureEnvSeedAdmin(env);
+    const idx = users.findIndex((u) => u.id === id);
+    if (idx === -1) return json({ error: "User not found." }, 404);
+    const target = users[idx];
+    const nextRole: UserRole =
+      body.role === "admin" || body.role === "editor" || body.role === "viewer"
+        ? body.role
+        : target.role;
+    const nextActive = body.active !== undefined ? Boolean(body.active) : target.active;
+    const remainingActiveAdmins = users.filter(
+      (u) => u.id !== id && u.role === "admin" && u.active,
+    ).length;
+    if (target.role === "admin" && target.active && (nextRole !== "admin" || !nextActive)) {
+      if (remainingActiveAdmins === 0) {
+        return json({ error: "Cannot disable or demote the last active admin." }, 400);
+      }
+    }
+    if (body.password !== undefined) {
+      if (body.password.length < 8) {
+        return json({ error: "Password must be at least 8 characters." }, 400);
+      }
+      target.passwordHash = await hashPassword(body.password);
+    }
+    if (body.name !== undefined && body.name.trim()) target.name = body.name.trim();
+    target.role = nextRole;
+    target.active = nextActive;
+    target.updatedAt = new Date().toISOString();
+    await saveUsers(env, users);
+    return json({ ok: true, users: users.map(sanitizeUser) });
+  }
+
+  if (path.startsWith("/api/users/") && method === "DELETE") {
+    const id = decodeURIComponent(path.slice("/api/users/".length));
+    const users = await ensureEnvSeedAdmin(env);
+    const target = users.find((u) => u.id === id);
+    if (!target) return json({ error: "User not found." }, 404);
+    const remainingActiveAdmins = users.filter(
+      (u) => u.id !== id && u.role === "admin" && u.active,
+    ).length;
+    if (target.role === "admin" && target.active && remainingActiveAdmins === 0) {
+      return json({ error: "Cannot delete the last active admin." }, 400);
+    }
+    const next = users.filter((u) => u.id !== id);
+    await saveUsers(env, next);
+    return json({ ok: true, users: next.map(sanitizeUser) });
   }
 
   if (path === "/api/call" && method === "POST") {
@@ -675,8 +867,8 @@ export default {
 
     // Admin Dashboard UI
     if (url.pathname === "/admin" || url.pathname === "/admin/") {
-      const ok = await isAdminAuthorized(request, env);
-      if (!ok) return html(renderLoginPage());
+      const session = await getAdminSession(request, env);
+      if (!session) return html(renderLoginPage());
       ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
       return html(renderDashboardPage());
     }
