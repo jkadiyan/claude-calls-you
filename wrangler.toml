@@ -1,0 +1,33 @@
+name = "claude-caller"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Keep the variables and secrets you add in the Cloudflare dashboard on every deploy.
+keep_vars = true
+
+# Stores each call's conversation for 1 hour. Created automatically on first deploy.
+[[kv_namespaces]]
+binding = "CALLS"
+
+[vars]
+CLAUDE_MODEL = "claude-sonnet-5-5"
+# Text-to-speech language for Claude's voice.
+CALL_LANGUAGE = "hi-IN"
+# Speech-to-text: Deepgram Nova-3 in "multi" mode handles Hindi/English code-switching
+# (Hinglish). Remove both lines to fall back to Twilio's default hi-IN recognizer.
+SPEECH_MODEL = "deepgram_nova-3"
+SPEECH_LANGUAGE = "multi"
+# Bilingual Hindi + Indian-English voice. If calls have no audio, change to "Polly.Aditi".
+TTS_VOICE = "Polly.Kajal-Neural"
+CALL_PURPOSE = "a friendly daily check-in: ask how my day went, what I got done, and what I plan for tomorrow"
+
+# Set these in the Cloudflare dashboard (Worker > Settings > Variables and Secrets), not here:
+#   Text:   MY_PHONE_NUMBER, TWILIO_FROM_NUMBER, TWILIO_ACCOUNT_SID, TWILIO_API_KEY_SID
+#   Secret: ANTHROPIC_API_KEY, TWILIO_API_KEY_SECRET, CALL_TOKEN
+#   Optional text: WORKER_URL (only needed for the daily call)
+#   Optional secret: CALL_AGENDA (items to ask about, one per line; replaces CALL_PURPOSE)
+
+# Daily automatic call (UTC). "30 14 * * *" = 8:00 PM India time. Remove the # to enable.
+# [triggers]
+# crons = ["30 14 * * *"]
