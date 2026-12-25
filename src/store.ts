@@ -110,7 +110,7 @@ export function defaultSettings(env: Env): AppSettings {
     fallbackProvider: "",
     claudeModel: env.CLAUDE_MODEL || "claude-sonnet-5-5",
     geminiModel: "gemini-3.8-flash",
-    groqModel: "llama-3.3-70b-versatile",
+    groqModel: "openai/gpt-oss-120b",
     openrouterModel: "meta-llama/llama-3.3-70b-instruct:free",
     openaiModel: "gpt-4o-mini",
     customBaseUrl: "",

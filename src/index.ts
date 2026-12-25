@@ -939,7 +939,7 @@ async function handleApi(
         baseUrlOverride: body.baseUrl?.trim() || undefined,
         system: "",
         history: [{ role: "user", content: "Reply with OK only." }],
-        maxTokens: 32,
+        maxTokens: 256,
         timeoutMs: settings.claudeTimeoutMs || 12_000,
       });
       return json({

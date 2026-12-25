@@ -27,7 +27,7 @@ export function getProviderModel(settings: AppSettings, provider: AIProvider, en
     case "gemini":
       return (settings.geminiModel || "gemini-3.8-flash").trim();
     case "groq":
-      return (settings.groqModel || "llama-3.3-70b-versatile").trim();
+      return (settings.groqModel || "openai/gpt-oss-120b").trim();
     case "openrouter":
       return (settings.openrouterModel || "meta-llama/llama-3.3-70b-instruct:free").trim();
     case "openai":
@@ -184,6 +184,7 @@ async function callGemini(opts: {
   const text = (candidate?.content?.parts || [])
     .map((p) => p.text || "")
     .join(" ")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .trim();
   if (!text) {
     throw new Error(`Gemini returned empty reply (finishReason: ${candidate?.finishReason || "unknown"})`);
@@ -244,13 +245,21 @@ async function callOpenAICompat(opts: {
     throw new Error(`${opts.provider} ${res.status}: ${detail}`);
   }
   const data = JSON.parse(rawText) as {
-    choices?: Array<{ message?: { content?: string } }>;
+    choices?: Array<{
+      finish_reason?: string;
+      message?: { content?: string; reasoning?: string };
+    }>;
   };
-  const text = (data.choices?.[0]?.message?.content || "").trim();
-  if (!text) {
-    throw new Error(`${opts.provider} returned empty reply.`);
+  const choice = data.choices?.[0];
+  const rawContent = (choice?.message?.content || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim();
+  if (!rawContent) {
+    throw new Error(
+      `${opts.provider} returned empty reply (finish_reason: ${choice?.finish_reason || "unknown"}).`,
+    );
   }
-  return { text, provider: opts.provider, model: opts.model };
+  return { text: rawContent, provider: opts.provider, model: opts.model };
 }
 
 export async function generateLLMReply(opts: {

@@ -2158,7 +2158,7 @@ function renderVoiceSettings() {
 
 var AI_META = {
   gemini: { label: 'Google Gemini (FREE)', placeholder: 'gemini-3.8-flash', keyHint: 'https://aistudio.google.com/apikey', keyLabel: 'Get Free Gemini Key →', modelField: 'geminiModel' },
-  groq: { label: 'Groq (FREE, ultra-fast)', placeholder: 'llama-3.3-70b-versatile', keyHint: 'https://console.groq.com/keys', keyLabel: 'Get Free Groq Key →', modelField: 'groqModel' },
+  groq: { label: 'Groq (FREE, ultra-fast)', placeholder: 'openai/gpt-oss-120b', keyHint: 'https://console.groq.com/keys', keyLabel: 'Get Free Groq Key →', modelField: 'groqModel' },
   openrouter: { label: 'OpenRouter (FREE models)', placeholder: 'meta-llama/llama-3.3-70b-instruct:free', keyHint: 'https://openrouter.ai/keys', keyLabel: 'Get Free OpenRouter Key →', modelField: 'openrouterModel' },
   anthropic: { label: 'Anthropic Claude', placeholder: 'claude-sonnet-5-5', keyHint: 'https://platform.claude.com/settings/keys', keyLabel: 'Open Anthropic Keys →', modelField: 'claudeModel' },
   openai: { label: 'OpenAI', placeholder: 'gpt-4o-mini', keyHint: 'https://platform.openai.com/api-keys', keyLabel: 'Open OpenAI Keys →', modelField: 'openaiModel' },
