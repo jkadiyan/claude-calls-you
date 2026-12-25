@@ -5,6 +5,7 @@ import {
   getContextItems,
   getIntegrations,
   getMemories,
+  getSchedules,
   getSettings,
   getYouTubeSnapshot,
   hmacSha256Hex,
@@ -12,23 +13,29 @@ import {
   normalizeMemoryKey,
   normalizePhone,
   safeEqual,
+  saveContextItems,
   saveIntegrations,
   saveMemories,
+  saveSchedules,
+  saveSettings,
   saveYouTubeSnapshot,
   sha256Hex,
   uid,
   upsertMemory,
 } from "./store";
 import {
+  AIProvider,
   CallEvent,
   CallLog,
   CallOverride,
+  CallSchedule,
   CallSummary,
   Env,
   IntegrationsConfig,
   MemoryCategory,
   MemoryItem,
   RuntimeEnv,
+  ScheduleRepeat,
   YouTubeSnapshot,
   YouTubeVideo,
 } from "./types";
@@ -81,20 +88,23 @@ export async function sendTelegramMessage(
   cfg: IntegrationsConfig["telegram"],
   text: string,
   overrideChatId?: string,
+  replyMarkup?: Record<string, unknown>,
 ): Promise<{ ok: boolean; error?: string }> {
   const targetChatId = (overrideChatId || cfg.chatId || "").trim();
   if (!cfg.botToken || !targetChatId) {
     return { ok: false, error: "Bot token and Chat ID are required." };
   }
   try {
+    const payload: Record<string, unknown> = {
+      chat_id: targetChatId,
+      text: text.slice(0, 4000),
+      disable_web_page_preview: true,
+    };
+    if (replyMarkup) payload.reply_markup = replyMarkup;
     const res = await fetch(`https://api.telegram.org/bot${cfg.botToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: targetChatId,
-        text: text.slice(0, 4000),
-        disable_web_page_preview: true,
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const body = (await res.text()).slice(0, 300);
@@ -105,6 +115,77 @@ export async function sendTelegramMessage(
     return { ok: false, error: String(err).slice(0, 200) };
   }
 }
+
+async function answerTelegramCallback(
+  botToken: string,
+  callbackQueryId: string,
+  text?: string,
+): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callback_query_id: callbackQueryId, text: text?.slice(0, 180) }),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+const TELEGRAM_BOT_COMMANDS = [
+  { command: "menu", description: "Open tappable control buttons" },
+  { command: "call", description: "Call me now (optional note)" },
+  { command: "callto", description: "Call a contact or phone number" },
+  { command: "callwith", description: "Call using a specific agenda" },
+  { command: "ask", description: "Chat with AI (uses Memory DB)" },
+  { command: "remember", description: "Save fact: /remember key: value" },
+  { command: "forget", description: "Delete memory by key" },
+  { command: "memories", description: "List or search Memory DB" },
+  { command: "schedules", description: "List scheduled calls" },
+  { command: "schedule", description: "Add schedule: HH:MM daily Name" },
+  { command: "contacts", description: "List saved contacts" },
+  { command: "addcontact", description: "Add contact: Name Phone [Tag]" },
+  { command: "agendas", description: "List call agendas" },
+  { command: "useagenda", description: "Switch default agenda" },
+  { command: "context", description: "Push live note: title: text" },
+  { command: "history", description: "Recent calls & AI summaries" },
+  { command: "youtube", description: "Latest YouTube channel stats" },
+  { command: "status", description: "AI model & system stats" },
+  { command: "help", description: "Show all commands" },
+];
+
+export async function setTelegramCommands(botToken: string): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/setMyCommands`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ commands: TELEGRAM_BOT_COMMANDS }),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+const TG_MENU_MARKUP = {
+  inline_keyboard: [
+    [
+      { text: "📞 Call Me Now", callback_data: "act:call" },
+      { text: "📜 Last Calls", callback_data: "act:history" },
+    ],
+    [
+      { text: "📋 Agendas", callback_data: "act:agendas" },
+      { text: "⏰ Schedules", callback_data: "act:schedules" },
+    ],
+    [
+      { text: "👥 Contacts", callback_data: "act:contacts" },
+      { text: "🧠 Memories", callback_data: "act:memories" },
+    ],
+    [
+      { text: "📺 YouTube", callback_data: "act:youtube" },
+      { text: "📊 Status", callback_data: "act:status" },
+    ],
+  ],
+};
 
 export async function telegramWebhookSecret(
   botToken: string,
@@ -144,7 +225,7 @@ export async function setTelegramWebhook(
       body: JSON.stringify({
         url: webhookUrl,
         secret_token: secret,
-        allowed_updates: ["message"],
+        allowed_updates: ["message", "callback_query"],
         drop_pending_updates: true,
       }),
     });
@@ -154,6 +235,7 @@ export async function setTelegramWebhook(
       await saveIntegrations(env, cfg);
       return { ok: false, error: cfg.telegram.lastError };
     }
+    await setTelegramCommands(cfg.telegram.botToken);
     cfg.telegram.enabled = true;
     cfg.telegram.webhookEnabled = true;
     cfg.telegram.webhookRegisteredAt = new Date().toISOString();
@@ -190,6 +272,11 @@ export interface TelegramUpdate {
     chat?: { id?: number | string; type?: string };
     from?: { id?: number | string; first_name?: string; username?: string };
   };
+  callback_query?: {
+    id?: string;
+    data?: string;
+    message?: { chat?: { id?: number | string } };
+  };
 }
 
 export async function handleTelegramWebhook(
@@ -211,13 +298,36 @@ export async function handleTelegramWebhook(
     return { status: 403, body: "Forbidden" };
   }
 
-  const msg = update.message;
-  const chatId = msg?.chat?.id !== undefined ? String(msg.chat.id) : "";
-  const text = (msg?.text || "").trim();
+  // Handle inline keyboard button taps
+  const cb = update.callback_query;
+  const isCallback = Boolean(cb?.data && cb?.message?.chat?.id !== undefined);
+  const chatId = isCallback
+    ? String(cb!.message!.chat!.id)
+    : update.message?.chat?.id !== undefined
+      ? String(update.message.chat.id)
+      : "";
+  const callbackMap: Record<string, string> = {
+    "act:call": "/call",
+    "act:history": "/history",
+    "act:agendas": "/agendas",
+    "act:schedules": "/schedules",
+    "act:contacts": "/contacts",
+    "act:memories": "/memories",
+    "act:youtube": "/youtube",
+    "act:status": "/status",
+  };
+  const text = isCallback
+    ? callbackMap[cb!.data!] || "/menu"
+    : (update.message?.text || "").trim();
   if (!chatId || !text) return { status: 200, body: "OK" };
 
+  if (isCallback && cb?.id) {
+    const ack = answerTelegramCallback(cfg.telegram.botToken, cb.id);
+    if (ctx) ctx.waitUntil(ack);
+    else await ack;
+  }
+
   const allowed = getAllowedTelegramChatIds(cfg.telegram);
-  // Require configured Chat ID allowlist so strangers can't trigger phone calls
   if (allowed.length === 0 || !allowed.includes(chatId)) {
     if (text.startsWith("/start") || text.startsWith("/help")) {
       await sendTelegramMessage(
@@ -229,56 +339,152 @@ export async function handleTelegramWebhook(
     return { status: 200, body: "Ignored" };
   }
 
-  const reply = (body: string) => sendTelegramMessage(cfg.telegram, body, chatId);
+  const reply = (body: string, markup?: Record<string, unknown>) =>
+    sendTelegramMessage(cfg.telegram, body, chatId, markup);
 
   const lower = text.toLowerCase();
-  if (lower === "/start" || lower === "/help") {
+  const cmd = lower.split(/\s+/)[0].split("@")[0];
+  const args = text.slice(text.split(/\s+/)[0].length).trim();
+
+  if (cmd === "/menu") {
+    await reply("🎛️ Control Panel — tap any button or send a message to trigger a call:", TG_MENU_MARKUP);
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/start" || cmd === "/help") {
     await reply(
       [
-        "📞 Claude Calls You — Bot Ready!",
+        "📞 Claude Calls You — Full Remote Control",
         "",
-        "Send ANY message and I will call your phone right away with that message as context.",
+        "Send ANY normal message and I'll call your phone right away with that context!",
         "",
-        "Commands:",
-        "/call — Call me now (default agenda)",
-        "/call <note> — Call me with context",
+        "Calling:",
+        "/call [note] — Call me now",
         "/callto <name or +91...> [note] — Call a contact",
-        "/remember <key>: <value> — Save to Memory DB",
-        "/memories — Show recent memories",
-        "/contacts — List saved contacts",
-        "/agendas — List agenda templates",
-        "/status — Bot & AI status",
+        "/callwith <agenda> | [note] — Call with specific agenda",
+        "",
+        "AI & Memory DB:",
+        "/ask <question> — Chat here (uses Memory DB & context)",
+        "/remember <key>: <value> — Save/update memory",
+        "/forget <key> — Delete memory",
+        "/memories [search] — View/search memories",
+        "",
+        "Schedules & Data:",
+        "/schedules — List schedules",
+        "/schedule <HH:MM> <daily|weekdays|weekends|once> <Name>",
+        "/pause <name> · /resume <name> · /delschedule <name>",
+        "/contacts · /addcontact <Name> <Phone> [Tag] | [Notes]",
+        "/agendas · /useagenda <name>",
+        "/context <title>: <content> — Push live call note",
+        "/history — Last 5 calls & summaries",
+        "/youtube — Live synced YouTube stats",
+        "/provider <gemini|groq|openrouter|anthropic|openai>",
+        "/voice <Polly.Kajal-Neural|Polly.Aditi|...>",
+        "/status — System overview · /menu — Buttons",
         "",
         `Your Chat ID: ${chatId}`,
       ].join("\n"),
+      TG_MENU_MARKUP,
     );
     return { status: 200, body: "OK" };
   }
 
-  if (lower === "/status") {
-    const [settings, calls, memories, contacts] = await Promise.all([
+  if (cmd === "/status") {
+    const [settings, calls, memories, contacts, schedules] = await Promise.all([
       getSettings(env),
       listCallLogs(env, 100),
       getMemories(env),
       getContacts(env),
+      getSchedules(env),
     ]);
     const prov = settings.aiProvider || "anthropic";
     const model = getProviderModel(settings, prov, env);
+    const activeSch = schedules.filter((s) => s.enabled).length;
     await reply(
-      `✅ Online\nAI: ${prov}:${model}\nCalls logged: ${calls.length}\nMemories: ${memories.length}\nContacts: ${contacts.length}`,
+      [
+        "✅ System Online",
+        `AI: ${prov}:${model}`,
+        settings.fallbackProvider ? `Fallback: ${settings.fallbackProvider}` : "",
+        `Voice: ${settings.ttsVoice} (${settings.callLanguage})`,
+        `Calls logged: ${calls.length}`,
+        `Memories: ${memories.length} | Contacts: ${contacts.length}`,
+        `Schedules: ${activeSch} active / ${schedules.length} total`,
+        `Timezone: ${settings.timezone}`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
     );
     return { status: 200, body: "OK" };
   }
 
-  if (lower === "/contacts") {
+  if (cmd === "/history" || cmd === "/lastcall") {
+    const calls = await listCallLogs(env, 5);
+    if (!calls.length) {
+      await reply("No calls logged yet.");
+      return { status: 200, body: "OK" };
+    }
+    const lines = calls.map((c, i) => {
+      const who = c.contactName ? `${c.contactName} (${c.toNumber})` : c.toNumber;
+      const sum = c.summary?.summary ? `\n   ${c.summary.summary.slice(0, 140)}` : "";
+      const err = c.error ? `\n   ⚠️ ${c.error.slice(0, 120)}` : "";
+      return `${i + 1}. ${c.agendaName} — ${c.status} (${c.durationSec || 0}s, ${c.turnCount} turns)\n   To: ${who} · ${c.model}${sum}${err}`;
+    });
+    await reply("📜 Recent Calls:\n\n" + lines.join("\n\n"));
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/youtube") {
+    const snap = await getYouTubeSnapshot(env);
+    if (!snap) {
+      await reply("No YouTube snapshot yet. Sync once in /admin → Ecosystem Hub → YouTube.");
+      return { status: 200, body: "OK" };
+    }
+    const vids = (snap.recentVideos || [])
+      .slice(0, 3)
+      .map((v) => `• ${v.title} (${v.views ?? "?"} views)`)
+      .join("\n");
+    await reply(
+      `📺 ${snap.channelTitle}\nSubs: ${snap.subscribers ?? "—"} | Views: ${snap.totalViews ?? "—"} | Videos: ${snap.videoCount ?? "—"}\n${vids ? `\nLatest:\n${vids}` : ""}`,
+    );
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/ask") {
+    if (!args) {
+      await reply("Usage: /ask <question>\nExample: /ask mera Rahul ka budget kya saved tha?");
+      return { status: 200, body: "OK" };
+    }
+    try {
+      const [settings, liveCtx] = await Promise.all([
+        getSettings(env),
+        buildLiveContextBlock(env),
+      ]);
+      const aiRes = await generateWithFallback({
+        env,
+        settings,
+        maxTokens: 500,
+        timeoutMs: 14_000,
+        system:
+          `You are ${settings.assistantName || "Claude"}, the user's personal assistant replying on Telegram. Be crisp, warm, and reply in the same language (Hindi/English/Hinglish).\n` +
+          (liveCtx ? `\nYour context & long-term memory database:\n${liveCtx}` : ""),
+        history: [{ role: "user", content: args }],
+      });
+      await reply(aiRes.text);
+    } catch (err) {
+      await reply(`❌ AI error: ${String(err instanceof Error ? err.message : err).slice(0, 250)}`);
+    }
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/contacts") {
     const contacts = await getContacts(env);
     if (!contacts.length) {
-      await reply("No contacts saved yet. Add them in /admin → Contacts.");
+      await reply("No contacts saved yet. Use /addcontact Name +91XXXXXXXXXX [Tag]");
     } else {
       await reply(
         "👥 Contacts:\n" +
           contacts
-            .slice(0, 20)
+            .slice(0, 25)
             .map((c) => `• ${c.name} — ${c.phone}${c.relationship ? ` (${c.relationship})` : ""}`)
             .join("\n"),
       );
@@ -286,24 +492,167 @@ export async function handleTelegramWebhook(
     return { status: 200, body: "OK" };
   }
 
-  if (lower === "/agendas") {
-    const agendas = await getAgendas(env);
+  if (cmd === "/addcontact") {
+    if (!args) {
+      await reply("Format: /addcontact Name Phone [Tag] | [Notes]\nExample: /addcontact Amit 9876543210 Client | website redesign");
+      return { status: 200, body: "OK" };
+    }
+    const [left, notesPart] = args.split("|");
+    const tokens = left.trim().split(/\s+/);
+    if (tokens.length < 2) {
+      await reply("Format: /addcontact Name Phone [Tag] | [Notes]");
+      return { status: 200, body: "OK" };
+    }
+    const phoneIdx = tokens.findIndex((t) => /^\+?\d[\d\-]{6,}$/.test(t));
+    if (phoneIdx < 1) {
+      await reply("Include a valid phone number after the name.");
+      return { status: 200, body: "OK" };
+    }
+    const name = tokens.slice(0, phoneIdx).join(" ").trim();
+    const phone = normalizePhone(tokens[phoneIdx]);
+    if (!/^\+\d{7,15}$/.test(phone)) {
+      await reply("Invalid phone number. Example: +919876543210 or 9876543210");
+      return { status: 200, body: "OK" };
+    }
+    const relationship = tokens.slice(phoneIdx + 1).join(" ").trim();
+    const notes = (notesPart || "").trim();
+    const contacts = await getContacts(env);
+    const now = new Date().toISOString();
+    contacts.unshift({
+      id: uid("cnt"),
+      name,
+      phone,
+      relationship,
+      notes,
+      defaultAgendaId: "",
+      voiceOverride: "",
+      languageModeOverride: "",
+      callCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const saved = contacts;
+    await env.CALLS.put("cfg:contacts", JSON.stringify(saved.slice(0, 500)));
+    await reply(`✅ Contact saved: ${name} (${phone})${relationship ? ` [${relationship}]` : ""}`);
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/agendas") {
+    const [agendas, settings] = await Promise.all([getAgendas(env), getSettings(env)]);
     await reply(
       "📋 Agendas:\n" +
-        agendas.map((a) => `• ${a.name} (${a.mode === "agenda" ? `${a.items.length} items` : "freeform"})`).join("\n"),
+        agendas
+          .map(
+            (a) =>
+              `• ${a.name}${a.id === settings.activeAgendaId ? " ⭐ (Default)" : ""} — ${a.mode === "agenda" ? `${a.items.length} items` : "freeform"}`,
+          )
+          .join("\n"),
     );
     return { status: 200, body: "OK" };
   }
 
-  if (lower === "/memories") {
-    const memories = await getMemories(env);
+  if (cmd === "/useagenda") {
+    if (!args) {
+      await reply("Usage: /useagenda <agenda name>");
+      return { status: 200, body: "OK" };
+    }
+    const agendas = await getAgendas(env);
+    const hit = agendas.find((a) => a.name.toLowerCase().includes(args.toLowerCase()));
+    if (!hit) {
+      await reply(`Agenda "${args}" not found. Send /agendas to view list.`);
+      return { status: 200, body: "OK" };
+    }
+    await saveSettings(env, { activeAgendaId: hit.id });
+    await reply(`⭐ Default agenda switched to: ${hit.name}`);
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/schedules") {
+    const [schedules, agendas] = await Promise.all([getSchedules(env), getAgendas(env)]);
+    if (!schedules.length) {
+      await reply("No schedules yet. Use:\n/schedule 20:00 daily Evening Review");
+      return { status: 200, body: "OK" };
+    }
+    await reply(
+      "⏰ Schedules:\n" +
+        schedules
+          .map((s) => {
+            const ag = agendas.find((a) => a.id === s.agendaId);
+            return `• ${s.enabled ? "🟢" : "⏸️"} ${s.name} — ${s.time} (${s.repeat})${ag ? ` · ${ag.name}` : ""}`;
+          })
+          .join("\n"),
+    );
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/schedule") {
+    const m = /^(\d{1,2}:\d{2})\s+(daily|weekdays|weekends|once)\s+(.+)$/i.exec(args);
+    if (!m) {
+      await reply("Format: /schedule <HH:MM> <daily|weekdays|weekends|once> <Name>\nExample: /schedule 20:00 daily Night Review");
+      return { status: 200, body: "OK" };
+    }
+    const settings = await getSettings(env);
+    const schedules = await getSchedules(env);
+    const now = new Date().toISOString();
+    const repeat = m[2].toLowerCase() as ScheduleRepeat;
+    const sch: CallSchedule = {
+      id: uid("sch"),
+      name: m[3].trim(),
+      enabled: true,
+      repeat,
+      time: m[1],
+      days: [1, 2, 3, 4, 5],
+      date: repeat === "once" ? now.slice(0, 10) : undefined,
+      timezone: settings.timezone || "Asia/Kolkata",
+      agendaId: settings.activeAgendaId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    schedules.unshift(sch);
+    await saveSchedules(env, schedules);
+    await reply(`⏰ Schedule created: ${sch.name} at ${sch.time} (${sch.repeat}, ${sch.timezone})`);
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/pause" || cmd === "/resume" || cmd === "/delschedule") {
+    if (!args) {
+      await reply(`Usage: ${cmd} <schedule name>`);
+      return { status: 200, body: "OK" };
+    }
+    const schedules = await getSchedules(env);
+    const idx = schedules.findIndex(
+      (s) => s.id === args || s.name.toLowerCase().includes(args.toLowerCase()),
+    );
+    if (idx < 0) {
+      await reply(`Schedule "${args}" not found. Send /schedules to check.`);
+      return { status: 200, body: "OK" };
+    }
+    const name = schedules[idx].name;
+    if (cmd === "/delschedule") {
+      schedules.splice(idx, 1);
+      await saveSchedules(env, schedules);
+      await reply(`🗑️ Deleted schedule: ${name}`);
+    } else {
+      schedules[idx].enabled = cmd === "/resume";
+      schedules[idx].updatedAt = new Date().toISOString();
+      await saveSchedules(env, schedules);
+      await reply(`${cmd === "/resume" ? "🟢 Resumed" : "⏸️ Paused"}: ${name}`);
+    }
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/memories") {
+    const q = args.toLowerCase();
+    const memories = (await getMemories(env)).filter(
+      (m) => !q || (m.key + " " + m.value + " " + m.category).toLowerCase().includes(q),
+    );
     if (!memories.length) {
-      await reply("Memory DB is empty. Use /remember key: value or tell me during a call.");
+      await reply(q ? `No memories matching "${args}".` : "Memory DB is empty. Use /remember key: value");
     } else {
       await reply(
-        "🧠 Recent Memories:\n" +
+        `🧠 Memories${q ? ` ("${args}")` : ""}:\n` +
           memories
-            .slice(0, 12)
+            .slice(0, 15)
             .map((m) => `• ${m.key}: ${m.value}`)
             .join("\n"),
       );
@@ -311,16 +660,15 @@ export async function handleTelegramWebhook(
     return { status: 200, body: "OK" };
   }
 
-  if (lower.startsWith("/remember ")) {
-    const rest = text.slice("/remember ".length).trim();
-    const sep = rest.indexOf(":") >= 0 ? ":" : rest.indexOf("=") >= 0 ? "=" : "";
+  if (cmd === "/remember") {
+    const sep = args.indexOf(":") >= 0 ? ":" : args.indexOf("=") >= 0 ? "=" : "";
     if (!sep) {
       await reply("Format: /remember <key>: <value>\nExample: /remember gym_time: 7 AM daily");
       return { status: 200, body: "OK" };
     }
-    const idx = rest.indexOf(sep);
-    const key = rest.slice(0, idx).trim();
-    const val = rest.slice(idx + 1).trim();
+    const idx = args.indexOf(sep);
+    const key = args.slice(0, idx).trim();
+    const val = args.slice(idx + 1).trim();
     if (!key || !val) {
       await reply("Format: /remember <key>: <value>");
       return { status: 200, body: "OK" };
@@ -330,11 +678,110 @@ export async function handleTelegramWebhook(
     return { status: 200, body: "OK" };
   }
 
-  if (lower.startsWith("/callto ")) {
-    const rest = text.slice("/callto ".length).trim();
-    const spaceIdx = rest.indexOf(" ");
-    const targetRaw = spaceIdx >= 0 ? rest.slice(0, spaceIdx).trim() : rest;
-    const note = spaceIdx >= 0 ? rest.slice(spaceIdx + 1).trim() : "";
+  if (cmd === "/forget") {
+    if (!args) {
+      await reply("Usage: /forget <key>");
+      return { status: 200, body: "OK" };
+    }
+    const norm = normalizeMemoryKey(args);
+    const memories = await getMemories(env);
+    const next = memories.filter(
+      (m) => normalizeMemoryKey(m.key) !== norm && !m.key.toLowerCase().includes(args.toLowerCase()),
+    );
+    if (next.length === memories.length) {
+      await reply(`Memory "${args}" not found.`);
+      return { status: 200, body: "OK" };
+    }
+    await saveMemories(env, next);
+    await reply(`🗑️ Removed ${memories.length - next.length} memory item(s) matching "${args}".`);
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/context") {
+    const sep = args.indexOf(":");
+    if (sep < 1) {
+      await reply("Format: /context <title>: <content>\nExample: /context DMs: 4 brand deals waiting");
+      return { status: 200, body: "OK" };
+    }
+    const title = args.slice(0, sep).trim();
+    const content = args.slice(sep + 1).trim();
+    const now = new Date().toISOString();
+    const items = await getContextItems(env);
+    items.unshift({
+      id: uid("ctx"),
+      source: "telegram",
+      title,
+      content,
+      pinned: false,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await saveContextItems(env, items);
+    await reply(`⚡ Live context added: ${title}\n(Assistant will know this on your next call.)`);
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/provider") {
+    const valid: AIProvider[] = ["gemini", "groq", "openrouter", "anthropic", "openai", "custom"];
+    const picked = args.toLowerCase() as AIProvider;
+    if (!valid.includes(picked)) {
+      await reply(`Usage: /provider <${valid.join("|")}>`);
+      return { status: 200, body: "OK" };
+    }
+    await saveSettings(env, { aiProvider: picked });
+    await reply(`🤖 Active AI provider switched to: ${picked}`);
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/voice") {
+    if (!args) {
+      await reply("Usage: /voice Polly.Kajal-Neural (or Polly.Aditi, Polly.Raveena, Polly.Matthew-Neural)");
+      return { status: 200, body: "OK" };
+    }
+    await saveSettings(env, { ttsVoice: args });
+    await reply(`🎙️ Voice updated to: ${args}`);
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/callwith") {
+    const [agNameRaw, notePart] = args.split("|");
+    const agName = (agNameRaw || "").trim();
+    if (!agName) {
+      await reply("Format: /callwith <agenda name> | [optional note]");
+      return { status: 200, body: "OK" };
+    }
+    const agendas = await getAgendas(env);
+    const hit = agendas.find((a) => a.name.toLowerCase().includes(agName.toLowerCase()));
+    if (!hit) {
+      await reply(`Agenda "${agName}" not found. Send /agendas to check.`);
+      return { status: 200, body: "OK" };
+    }
+    try {
+      const res = await placeCallFn(
+        env,
+        {
+          agendaId: hit.id,
+          extraContext: (notePart || "").trim() || undefined,
+          source: "telegram-bot",
+        },
+        ctx,
+      );
+      await reply(`📞 Calling ${res.toNumber} with "${hit.name}"!`);
+    } catch (err) {
+      await reply(`❌ Call failed: ${String(err instanceof Error ? err.message : err).slice(0, 250)}`);
+    }
+    return { status: 200, body: "OK" };
+  }
+
+  if (cmd === "/callto") {
+    const spaceIdx = args.indexOf(" ");
+    const targetRaw = spaceIdx >= 0 ? args.slice(0, spaceIdx).trim() : args;
+    const note = spaceIdx >= 0 ? args.slice(spaceIdx + 1).trim() : "";
+    if (!targetRaw) {
+      await reply("Usage: /callto <name or +91...> [note]");
+      return { status: 200, body: "OK" };
+    }
     const contacts = await getContacts(env);
     const matched = contacts.find(
       (c) =>
@@ -368,9 +815,9 @@ export async function handleTelegramWebhook(
   }
 
   // /call command OR any plain text message (when callOnAnyMessage is enabled)
-  const isCallCmd = lower === "/call" || lower.startsWith("/call ");
+  const isCallCmd = cmd === "/call";
   if (isCallCmd || (!text.startsWith("/") && cfg.telegram.callOnAnyMessage !== false)) {
-    const note = isCallCmd ? text.slice(5).trim() : text;
+    const note = isCallCmd ? args : text;
     try {
       const res = await placeCallFn(
         env,
@@ -393,7 +840,7 @@ export async function handleTelegramWebhook(
     return { status: 200, body: "OK" };
   }
 
-  await reply("Unknown command. Send /help to see options, or send any normal message to trigger a call.");
+  await reply("Unknown command. Send /menu for buttons or /help for all commands.");
   return { status: 200, body: "OK" };
 }
 

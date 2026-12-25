@@ -1093,8 +1093,8 @@ export function renderDashboardPage(): string {
               </div>
             </div>
             <div style="font-size:11.5px;color:var(--dim);line-height:1.5;border-top:1px solid var(--border);padding-top:9px">
-              Commands: <code>/call [note]</code> · <code>/callto name [note]</code> · <code>/remember key: value</code> · <code>/memories</code> · <code>/contacts</code> · <code>/status</code><br />
-              Tip: Message <code>/start</code> to your bot after registering to see your Chat ID if you don't know it.
+              Commands: <code>/menu</code> · <code>/call</code> · <code>/callto</code> · <code>/callwith</code> · <code>/ask</code> · <code>/remember</code> · <code>/forget</code> · <code>/schedule</code> · <code>/addcontact</code> · <code>/useagenda</code> · <code>/context</code> · <code>/history</code> · <code>/youtube</code> · <code>/provider</code> · <code>/voice</code><br />
+              Click <strong>Register Bot Webhook</strong> once after updates to refresh Telegram's button &amp; command menu.
             </div>
           </div>
 
