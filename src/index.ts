@@ -1,12 +1,16 @@
 import { renderDashboardPage, renderLoginPage } from "./dashboard";
 import {
+  deleteTelegramWebhook,
   emitEvent,
   extractAndSaveMemories,
   fetchYouTubeStats,
   generateCallSummary,
+  handleTelegramWebhook,
   postWebhook,
   sendTelegramMessage,
   sendWhatsAppMessage,
+  setTelegramWebhook,
+  TelegramUpdate,
 } from "./integrations";
 import { generateLLMReply, listProviderModels } from "./llm";
 import { runDueSchedules } from "./scheduler";
@@ -196,6 +200,14 @@ async function handleApi(
     return json({ ok: true }, 200, { "Set-Cookie": sessionCookieHeader("", isHttps, true) });
   }
 
+  // Telegram Bot inbound webhook (verified via X-Telegram-Bot-Api-Secret-Token header)
+  if (path === "/api/telegram/webhook" && method === "POST") {
+    const secretHeader = (request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "").trim();
+    const update = await readJson<TelegramUpdate>(request);
+    const result = await handleTelegramWebhook(env, secretHeader, update, placeCall, ctx);
+    return new Response(result.body, { status: result.status });
+  }
+
   // ---------- External / Ecosystem Endpoints (accept X-API-Key OR Admin Session) ----------
   if (path === "/api/integrations/trigger" && method === "POST") {
     if (!(await isIntegrationAuthorized(request, env))) {
@@ -303,6 +315,7 @@ async function handleApi(
   const isAdminOnly =
     path.startsWith("/api/users") ||
     path.startsWith("/api/ai/keys") ||
+    path.startsWith("/api/telegram/") ||
     path === "/api/ai/models" ||
     path === "/api/integrations/rotate-key" ||
     path === "/api/backup" ||
@@ -791,6 +804,11 @@ async function handleApi(
         enabled: Boolean(body.telegram.enabled),
         botToken: resolveSecretUpdate(body.telegram.botToken, cur.telegram.botToken),
         chatId: (body.telegram.chatId ?? cur.telegram.chatId).trim(),
+        allowedChatIds: (body.telegram.allowedChatIds ?? cur.telegram.allowedChatIds ?? "").trim(),
+        callOnAnyMessage:
+          body.telegram.callOnAnyMessage !== undefined
+            ? Boolean(body.telegram.callOnAnyMessage)
+            : cur.telegram.callOnAnyMessage !== false,
         sendSummary: Boolean(body.telegram.sendSummary),
         sendFailures: Boolean(body.telegram.sendFailures),
       };
@@ -942,6 +960,28 @@ async function handleApi(
     }
 
     return json({ ok: false, error: "Unknown test target." }, 400);
+  }
+
+  if (path === "/api/telegram/set-webhook" && method === "POST") {
+    const body = await readJson<{ botToken?: string; chatId?: string; allowedChatIds?: string; callOnAnyMessage?: boolean }>(request);
+    if (body.botToken || body.chatId !== undefined) {
+      const cur = await getIntegrations(env);
+      cur.telegram.botToken = resolveSecretUpdate(body.botToken, cur.telegram.botToken);
+      if (body.chatId !== undefined) cur.telegram.chatId = body.chatId.trim();
+      if (body.allowedChatIds !== undefined) cur.telegram.allowedChatIds = body.allowedChatIds.trim();
+      if (body.callOnAnyMessage !== undefined) cur.telegram.callOnAnyMessage = Boolean(body.callOnAnyMessage);
+      cur.telegram.enabled = true;
+      await saveIntegrations(env, cur);
+    }
+    const r = await setTelegramWebhook(env, env.RESOLVED_WORKER_URL || url.origin);
+    const updated = sanitizeIntegrationsForClient(await getIntegrations(env));
+    return json({ ...r, integrations: updated }, r.ok ? 200 : 400);
+  }
+
+  if (path === "/api/telegram/delete-webhook" && method === "POST") {
+    const r = await deleteTelegramWebhook(env);
+    const updated = sanitizeIntegrationsForClient(await getIntegrations(env));
+    return json({ ...r, integrations: updated }, r.ok ? 200 : 400);
   }
 
   if (path === "/api/youtube/sync" && method === "POST") {

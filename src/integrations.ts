@@ -1,25 +1,34 @@
-import { generateWithFallback } from "./llm";
+import { generateWithFallback, getProviderModel } from "./llm";
 import {
+  getAgendas,
+  getContacts,
   getContextItems,
   getIntegrations,
   getMemories,
   getSettings,
   getYouTubeSnapshot,
   hmacSha256Hex,
+  listCallLogs,
   normalizeMemoryKey,
+  normalizePhone,
+  safeEqual,
   saveIntegrations,
   saveMemories,
   saveYouTubeSnapshot,
+  sha256Hex,
   uid,
+  upsertMemory,
 } from "./store";
 import {
   CallEvent,
   CallLog,
+  CallOverride,
   CallSummary,
   Env,
   IntegrationsConfig,
   MemoryCategory,
   MemoryItem,
+  RuntimeEnv,
   YouTubeSnapshot,
   YouTubeVideo,
 } from "./types";
@@ -71,8 +80,10 @@ export async function postWebhook(
 export async function sendTelegramMessage(
   cfg: IntegrationsConfig["telegram"],
   text: string,
+  overrideChatId?: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!cfg.botToken || !cfg.chatId) {
+  const targetChatId = (overrideChatId || cfg.chatId || "").trim();
+  if (!cfg.botToken || !targetChatId) {
     return { ok: false, error: "Bot token and Chat ID are required." };
   }
   try {
@@ -80,7 +91,7 @@ export async function sendTelegramMessage(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        chat_id: cfg.chatId,
+        chat_id: targetChatId,
         text: text.slice(0, 4000),
         disable_web_page_preview: true,
       }),
@@ -93,6 +104,297 @@ export async function sendTelegramMessage(
   } catch (err) {
     return { ok: false, error: String(err).slice(0, 200) };
   }
+}
+
+export async function telegramWebhookSecret(
+  botToken: string,
+  integrationKey: string,
+): Promise<string> {
+  return (await sha256Hex(`tg-wh:${botToken}:${integrationKey}`)).slice(0, 48);
+}
+
+export function getAllowedTelegramChatIds(cfg: IntegrationsConfig["telegram"]): string[] {
+  const ids = new Set<string>();
+  const primary = (cfg.chatId || "").trim();
+  if (primary) ids.add(primary);
+  for (const part of (cfg.allowedChatIds || "").split(",")) {
+    const cleaned = part.trim();
+    if (cleaned) ids.add(cleaned);
+  }
+  return [...ids];
+}
+
+export async function setTelegramWebhook(
+  env: Env,
+  workerUrl: string,
+): Promise<{ ok: boolean; webhookUrl?: string; error?: string }> {
+  const cfg = await getIntegrations(env);
+  if (!cfg.telegram.botToken) {
+    return { ok: false, error: "Save your Telegram Bot Token first." };
+  }
+  if (!workerUrl || !/^https:\/\//.test(workerUrl)) {
+    return { ok: false, error: "A public HTTPS Worker URL is required by Telegram." };
+  }
+  const secret = await telegramWebhookSecret(cfg.telegram.botToken, cfg.integrationKey);
+  const webhookUrl = `${workerUrl.replace(/\/+$/, "")}/api/telegram/webhook`;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${cfg.telegram.botToken}/setWebhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: webhookUrl,
+        secret_token: secret,
+        allowed_updates: ["message"],
+        drop_pending_updates: true,
+      }),
+    });
+    const data = (await res.json()) as { ok?: boolean; description?: string };
+    if (!res.ok || !data.ok) {
+      cfg.telegram.lastError = data.description || `HTTP ${res.status}`;
+      await saveIntegrations(env, cfg);
+      return { ok: false, error: cfg.telegram.lastError };
+    }
+    cfg.telegram.enabled = true;
+    cfg.telegram.webhookEnabled = true;
+    cfg.telegram.webhookRegisteredAt = new Date().toISOString();
+    cfg.telegram.lastError = "";
+    await saveIntegrations(env, cfg);
+    return { ok: true, webhookUrl };
+  } catch (err) {
+    return { ok: false, error: String(err).slice(0, 200) };
+  }
+}
+
+export async function deleteTelegramWebhook(
+  env: Env,
+): Promise<{ ok: boolean; error?: string }> {
+  const cfg = await getIntegrations(env);
+  if (!cfg.telegram.botToken) return { ok: false, error: "No Telegram Bot Token saved." };
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${cfg.telegram.botToken}/deleteWebhook`, {
+      method: "POST",
+    });
+    const data = (await res.json()) as { ok?: boolean; description?: string };
+    cfg.telegram.webhookEnabled = false;
+    await saveIntegrations(env, cfg);
+    return data.ok ? { ok: true } : { ok: false, error: data.description || `HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, error: String(err).slice(0, 200) };
+  }
+}
+
+export interface TelegramUpdate {
+  message?: {
+    message_id?: number;
+    text?: string;
+    chat?: { id?: number | string; type?: string };
+    from?: { id?: number | string; first_name?: string; username?: string };
+  };
+}
+
+export async function handleTelegramWebhook(
+  env: RuntimeEnv,
+  secretHeader: string,
+  update: TelegramUpdate,
+  placeCallFn: (
+    e: RuntimeEnv,
+    override: CallOverride,
+    ctx?: ExecutionContext,
+  ) => Promise<{ callSid: string; toNumber: string; agendaName: string; contactName?: string }>,
+  ctx?: ExecutionContext,
+): Promise<{ status: number; body: string }> {
+  const cfg = await getIntegrations(env);
+  if (!cfg.telegram.botToken) return { status: 404, body: "Not configured" };
+
+  const expected = await telegramWebhookSecret(cfg.telegram.botToken, cfg.integrationKey);
+  if (!secretHeader || !safeEqual(secretHeader, expected)) {
+    return { status: 403, body: "Forbidden" };
+  }
+
+  const msg = update.message;
+  const chatId = msg?.chat?.id !== undefined ? String(msg.chat.id) : "";
+  const text = (msg?.text || "").trim();
+  if (!chatId || !text) return { status: 200, body: "OK" };
+
+  const allowed = getAllowedTelegramChatIds(cfg.telegram);
+  // Require configured Chat ID allowlist so strangers can't trigger phone calls
+  if (allowed.length === 0 || !allowed.includes(chatId)) {
+    if (text.startsWith("/start") || text.startsWith("/help")) {
+      await sendTelegramMessage(
+        cfg.telegram,
+        `🔒 Unauthorized chat.\nYour Chat ID is: ${chatId}\nAdd this Chat ID inside /admin → Ecosystem Hub → Telegram Bot.`,
+        chatId,
+      );
+    }
+    return { status: 200, body: "Ignored" };
+  }
+
+  const reply = (body: string) => sendTelegramMessage(cfg.telegram, body, chatId);
+
+  const lower = text.toLowerCase();
+  if (lower === "/start" || lower === "/help") {
+    await reply(
+      [
+        "📞 Claude Calls You — Bot Ready!",
+        "",
+        "Send ANY message and I will call your phone right away with that message as context.",
+        "",
+        "Commands:",
+        "/call — Call me now (default agenda)",
+        "/call <note> — Call me with context",
+        "/callto <name or +91...> [note] — Call a contact",
+        "/remember <key>: <value> — Save to Memory DB",
+        "/memories — Show recent memories",
+        "/contacts — List saved contacts",
+        "/agendas — List agenda templates",
+        "/status — Bot & AI status",
+        "",
+        `Your Chat ID: ${chatId}`,
+      ].join("\n"),
+    );
+    return { status: 200, body: "OK" };
+  }
+
+  if (lower === "/status") {
+    const [settings, calls, memories, contacts] = await Promise.all([
+      getSettings(env),
+      listCallLogs(env, 100),
+      getMemories(env),
+      getContacts(env),
+    ]);
+    const prov = settings.aiProvider || "anthropic";
+    const model = getProviderModel(settings, prov, env);
+    await reply(
+      `✅ Online\nAI: ${prov}:${model}\nCalls logged: ${calls.length}\nMemories: ${memories.length}\nContacts: ${contacts.length}`,
+    );
+    return { status: 200, body: "OK" };
+  }
+
+  if (lower === "/contacts") {
+    const contacts = await getContacts(env);
+    if (!contacts.length) {
+      await reply("No contacts saved yet. Add them in /admin → Contacts.");
+    } else {
+      await reply(
+        "👥 Contacts:\n" +
+          contacts
+            .slice(0, 20)
+            .map((c) => `• ${c.name} — ${c.phone}${c.relationship ? ` (${c.relationship})` : ""}`)
+            .join("\n"),
+      );
+    }
+    return { status: 200, body: "OK" };
+  }
+
+  if (lower === "/agendas") {
+    const agendas = await getAgendas(env);
+    await reply(
+      "📋 Agendas:\n" +
+        agendas.map((a) => `• ${a.name} (${a.mode === "agenda" ? `${a.items.length} items` : "freeform"})`).join("\n"),
+    );
+    return { status: 200, body: "OK" };
+  }
+
+  if (lower === "/memories") {
+    const memories = await getMemories(env);
+    if (!memories.length) {
+      await reply("Memory DB is empty. Use /remember key: value or tell me during a call.");
+    } else {
+      await reply(
+        "🧠 Recent Memories:\n" +
+          memories
+            .slice(0, 12)
+            .map((m) => `• ${m.key}: ${m.value}`)
+            .join("\n"),
+      );
+    }
+    return { status: 200, body: "OK" };
+  }
+
+  if (lower.startsWith("/remember ")) {
+    const rest = text.slice("/remember ".length).trim();
+    const sep = rest.indexOf(":") >= 0 ? ":" : rest.indexOf("=") >= 0 ? "=" : "";
+    if (!sep) {
+      await reply("Format: /remember <key>: <value>\nExample: /remember gym_time: 7 AM daily");
+      return { status: 200, body: "OK" };
+    }
+    const idx = rest.indexOf(sep);
+    const key = rest.slice(0, idx).trim();
+    const val = rest.slice(idx + 1).trim();
+    if (!key || !val) {
+      await reply("Format: /remember <key>: <value>");
+      return { status: 200, body: "OK" };
+    }
+    const saved = await upsertMemory(env, { category: "note", key, value: val });
+    await reply(`🧠 ${saved.updated ? "Updated" : "Saved"}: ${saved.item.key} = ${saved.item.value}`);
+    return { status: 200, body: "OK" };
+  }
+
+  if (lower.startsWith("/callto ")) {
+    const rest = text.slice("/callto ".length).trim();
+    const spaceIdx = rest.indexOf(" ");
+    const targetRaw = spaceIdx >= 0 ? rest.slice(0, spaceIdx).trim() : rest;
+    const note = spaceIdx >= 0 ? rest.slice(spaceIdx + 1).trim() : "";
+    const contacts = await getContacts(env);
+    const matched = contacts.find(
+      (c) =>
+        c.name.toLowerCase() === targetRaw.toLowerCase() ||
+        c.name.toLowerCase().includes(targetRaw.toLowerCase()),
+    );
+    const normalized = normalizePhone(targetRaw);
+    const isPhone = /^\+\d{7,15}$/.test(normalized);
+    if (!matched && !isPhone) {
+      await reply(`Contact "${targetRaw}" not found. Send /contacts to see names or pass +91XXXXXXXXXX.`);
+      return { status: 200, body: "OK" };
+    }
+    try {
+      const res = await placeCallFn(
+        env,
+        {
+          contactId: matched?.id,
+          targetNumber: matched ? undefined : normalized,
+          extraContext: note || undefined,
+          source: "telegram-bot",
+        },
+        ctx,
+      );
+      await reply(
+        `📞 Calling ${res.contactName ? `${res.contactName} (${res.toNumber})` : res.toNumber} now!\nCall SID: ${res.callSid}`,
+      );
+    } catch (err) {
+      await reply(`❌ Call failed: ${String(err instanceof Error ? err.message : err).slice(0, 250)}`);
+    }
+    return { status: 200, body: "OK" };
+  }
+
+  // /call command OR any plain text message (when callOnAnyMessage is enabled)
+  const isCallCmd = lower === "/call" || lower.startsWith("/call ");
+  if (isCallCmd || (!text.startsWith("/") && cfg.telegram.callOnAnyMessage !== false)) {
+    const note = isCallCmd ? text.slice(5).trim() : text;
+    try {
+      const res = await placeCallFn(
+        env,
+        {
+          extraContext: note
+            ? `The user just messaged you on Telegram asking for this call: "${note}". Start right away addressing what they wrote.`
+            : undefined,
+          source: "telegram-bot",
+        },
+        ctx,
+      );
+      await reply(
+        `📞 Calling ${res.toNumber} now!` +
+          (note ? `\nContext: ${note.slice(0, 120)}` : "") +
+          `\nAgenda: ${res.agendaName}`,
+      );
+    } catch (err) {
+      await reply(`❌ Call failed: ${String(err instanceof Error ? err.message : err).slice(0, 250)}`);
+    }
+    return { status: 200, body: "OK" };
+  }
+
+  await reply("Unknown command. Send /help to see options, or send any normal message to trigger a call.");
+  return { status: 200, body: "OK" };
 }
 
 function normalizeWhatsAppAddress(num: string): string {

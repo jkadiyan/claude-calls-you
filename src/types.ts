@@ -155,6 +155,10 @@ export interface TelegramConfig {
   enabled: boolean;
   botToken: string;
   chatId: string;
+  allowedChatIds?: string;
+  callOnAnyMessage?: boolean;
+  webhookEnabled?: boolean;
+  webhookRegisteredAt?: string;
   sendSummary: boolean;
   sendFailures: boolean;
   lastSentAt?: string;

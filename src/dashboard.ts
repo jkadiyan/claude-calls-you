@@ -1062,24 +1062,39 @@ export function renderDashboardPage(): string {
           <!-- Telegram -->
           <div class="card eco-card">
             <div class="eco-head">
-              <div class="eco-title"><div class="eco-ico" style="background:rgba(14,165,233,.15);color:#38bdf8">TG</div><div>Telegram Bot<div class="card-sub">Instant call summaries &amp; failure alerts</div></div></div>
+              <div class="eco-title"><div class="eco-ico" style="background:rgba(14,165,233,.15);color:#38bdf8">TG</div><div>Telegram Bot<div class="card-sub">Message bot to call you + instant summaries</div></div></div>
               <label class="switch"><input type="checkbox" id="tgEnabled" /></label>
             </div>
             <div class="field">
               <label>Bot Token (from @BotFather)</label>
               <input type="password" id="tgToken" placeholder="123456:ABC-DEF..." />
             </div>
-            <div class="field">
-              <label>Chat ID</label>
-              <input type="text" id="tgChatId" placeholder="e.g. 987654321" />
+            <div class="grid g-2">
+              <div class="field">
+                <label>Your Chat ID (required for security)</label>
+                <input type="text" id="tgChatId" placeholder="e.g. 987654321" />
+              </div>
+              <div class="field">
+                <label>Extra Allowed Chat IDs (optional)</label>
+                <input type="text" id="tgAllowedIds" placeholder="comma-separated" />
+              </div>
             </div>
-            <div class="row" style="gap:18px">
-              <label class="switch"><input type="checkbox" id="tgSendSummary" /> Send call summary</label>
-              <label class="switch"><input type="checkbox" id="tgSendFail" /> Send failure alerts</label>
+            <div class="row" style="gap:16px">
+              <label class="switch"><input type="checkbox" id="tgCallAny" /> Call me on any message</label>
+              <label class="switch"><input type="checkbox" id="tgSendSummary" /> Send summary</label>
+              <label class="switch"><input type="checkbox" id="tgSendFail" /> Failure alerts</label>
             </div>
             <div class="row-between">
               <span style="font-size:11.5px;color:var(--muted)" id="tgStatus">Not configured</span>
-              <button class="btn btn-sm" onclick="testIntegration('telegram')">Send Test</button>
+              <div class="row">
+                <button class="btn btn-sm" onclick="testIntegration('telegram')">Send Test</button>
+                <button class="btn btn-primary btn-sm" onclick="registerTelegramWebhook()">Register Bot Webhook</button>
+                <button class="btn btn-danger btn-sm" onclick="removeTelegramWebhook()">Unlink</button>
+              </div>
+            </div>
+            <div style="font-size:11.5px;color:var(--dim);line-height:1.5;border-top:1px solid var(--border);padding-top:9px">
+              Commands: <code>/call [note]</code> · <code>/callto name [note]</code> · <code>/remember key: value</code> · <code>/memories</code> · <code>/contacts</code> · <code>/status</code><br />
+              Tip: Message <code>/start</code> to your bot after registering to see your Chat ID if you don't know it.
             </div>
           </div>
 
@@ -2615,9 +2630,13 @@ function renderEcosystem() {
   document.getElementById('tgEnabled').checked = Boolean(ig.telegram.enabled);
   document.getElementById('tgToken').value = ig.telegram.botToken || '';
   document.getElementById('tgChatId').value = ig.telegram.chatId || '';
+  document.getElementById('tgAllowedIds').value = ig.telegram.allowedChatIds || '';
+  document.getElementById('tgCallAny').checked = ig.telegram.callOnAnyMessage !== false;
   document.getElementById('tgSendSummary').checked = Boolean(ig.telegram.sendSummary);
   document.getElementById('tgSendFail').checked = Boolean(ig.telegram.sendFailures);
-  document.getElementById('tgStatus').textContent = ig.telegram.lastError ? ('Error: ' + ig.telegram.lastError) : (ig.telegram.lastSentAt ? 'Last sent: ' + fmtDate(ig.telegram.lastSentAt) : 'Ready');
+  document.getElementById('tgStatus').textContent = ig.telegram.lastError
+    ? ('Error: ' + ig.telegram.lastError)
+    : (ig.telegram.webhookEnabled ? ('Webhook active' + (ig.telegram.webhookRegisteredAt ? ' · ' + fmtDate(ig.telegram.webhookRegisteredAt) : '')) : (ig.telegram.lastSentAt ? 'Last sent: ' + fmtDate(ig.telegram.lastSentAt) : 'Webhook not registered'));
 
   document.getElementById('waEnabled').checked = Boolean(ig.whatsapp.enabled);
   document.getElementById('waProvider').value = ig.whatsapp.provider || 'twilio';
@@ -2759,6 +2778,8 @@ async function saveEcosystem() {
       enabled: document.getElementById('tgEnabled').checked,
       botToken: document.getElementById('tgToken').value.trim(),
       chatId: document.getElementById('tgChatId').value.trim(),
+      allowedChatIds: document.getElementById('tgAllowedIds').value.trim(),
+      callOnAnyMessage: document.getElementById('tgCallAny').checked,
       sendSummary: document.getElementById('tgSendSummary').checked,
       sendFailures: document.getElementById('tgSendFail').checked
     },
@@ -2802,6 +2823,41 @@ async function testIntegration(target) {
     toast(res.ok ? (target + ' test succeeded!') : (target + ' error: ' + res.error), res.ok ? 'ok' : 'err');
     refreshAll();
   } catch(e) { toast(e.message, 'err'); }
+}
+
+async function registerTelegramWebhook() {
+  try {
+    toast('Registering Telegram webhook...');
+    var res = await api('/api/telegram/set-webhook', {
+      method:'POST',
+      body: JSON.stringify({
+        botToken: document.getElementById('tgToken').value.trim() || undefined,
+        chatId: document.getElementById('tgChatId').value.trim(),
+        allowedChatIds: document.getElementById('tgAllowedIds').value.trim(),
+        callOnAnyMessage: document.getElementById('tgCallAny').checked
+      })
+    });
+    STATE.integrations = res.integrations;
+    toast('Telegram bot webhook active! Message your bot to get a call.');
+    renderAll();
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+function removeTelegramWebhook() {
+  showConfirm({
+    title: 'Unlink Telegram Bot Webhook',
+    message: 'Your bot will stop triggering calls when you message it (outbound summaries still work if enabled).',
+    okText: 'Unlink Webhook',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        var res = await api('/api/telegram/delete-webhook', { method:'POST' });
+        STATE.integrations = res.integrations;
+        toast('Telegram webhook removed');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 async function syncYouTube() {
