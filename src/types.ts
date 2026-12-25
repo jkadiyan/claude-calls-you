@@ -46,6 +46,7 @@ export type CallEvent =
   | "call.started"
   | "call.completed"
   | "call.summary"
+  | "call.action"
   | "call.failed"
   | "test.ping";
 

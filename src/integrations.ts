@@ -1338,16 +1338,33 @@ export async function emitEvent(
     dirty = true;
   }
 
-  // Telegram summary/failure alerts
-  if (cfg.telegram.enabled && cfg.telegram.botToken && cfg.telegram.chatId && log) {
-    const shouldSend =
-      (event === "call.summary" && cfg.telegram.sendSummary) ||
-      (event === "call.failed" && cfg.telegram.sendFailures);
-    if (shouldSend) {
-      const r = await sendTelegramMessage(cfg.telegram, formatCallNotificationText(log));
+  // Telegram summary/failure/action alerts
+  if (cfg.telegram.enabled && cfg.telegram.botToken && cfg.telegram.chatId) {
+    if (event === "call.action" && payload.action && typeof payload.action === "object") {
+      const a = payload.action as {
+        type?: string;
+        contactName?: string;
+        to?: string;
+        phone?: string;
+        message?: string;
+      };
+      const r = await sendTelegramMessage(
+        cfg.telegram,
+        `📤 Action fired during call!\nType: ${a.type || "whatsapp"}\nTo: ${a.contactName || a.to || "unknown"} (${a.phone || "no phone"})\nMessage: ${a.message || ""}`,
+      );
       cfg.telegram.lastSentAt = envelope.timestamp;
       cfg.telegram.lastError = r.ok ? "" : r.error || "Send failed";
       dirty = true;
+    } else if (log) {
+      const shouldSend =
+        (event === "call.summary" && cfg.telegram.sendSummary) ||
+        (event === "call.failed" && cfg.telegram.sendFailures);
+      if (shouldSend) {
+        const r = await sendTelegramMessage(cfg.telegram, formatCallNotificationText(log));
+        cfg.telegram.lastSentAt = envelope.timestamp;
+        cfg.telegram.lastError = r.ok ? "" : r.error || "Send failed";
+        dirty = true;
+      }
     }
   }
 

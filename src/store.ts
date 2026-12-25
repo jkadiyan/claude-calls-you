@@ -249,7 +249,7 @@ export function defaultIntegrations(): IntegrationsConfig {
       signingSecret: "",
       authHeaderName: "",
       authHeaderValue: "",
-      events: ["call.completed", "call.summary", "call.failed"],
+      events: ["call.completed", "call.summary", "call.action", "call.failed"],
     },
     telegram: {
       enabled: false,

@@ -36,6 +36,7 @@ type History = Anthropic.MessageParam[];
 const END_MARKER = "[END_CALL]";
 const STATE_TAG_OPEN = "<<";
 const STATE_TAG_CLOSE = ">>";
+const ACTION_TAG_RE = /<<action:(\{[\s\S]*?\})>>/gi;
 const STATE_TAG_RE = /<<[^>]*>>/g;
 
 interface LastSaid {
@@ -153,7 +154,10 @@ async function buildSystemPrompt(
     PERSONA_PRESETS[settings.personaPreset] ||
     PERSONA_PRESETS.assistant;
 
-  const liveContext = await buildLiveContextBlock(env, meta.extraContext, meta.contactId);
+  const [liveContext, contacts] = await Promise.all([
+    buildLiveContextBlock(env, meta.extraContext, meta.contactId),
+    getContacts(env),
+  ]);
 
   const lines: string[] = [
     `You are ${settings.assistantName || "Claude"}, talking to the user on a live phone call.`,
@@ -168,6 +172,20 @@ async function buildSystemPrompt(
 
   lines.push(
     "You have a persistent long-term memory database saved across calls. If the user asks you to remember, save, note, update, or forget any detail (fact, task, reminder, budget, date, preference, idea), confirm warmly in one short sentence — it is automatically saved right after the call. When the user asks about something saved earlier, answer directly from your memory context below.",
+    "You can ALSO send WhatsApp messages via the user's connected n8n + OpenWA automation!",
+    "How to send a WhatsApp message during the call:",
+    "- Look up the recipient in the Contacts Directory below.",
+    "- On the first request, briefly confirm the recipient name and exact message in one short sentence (e.g. 'Ashu ko WhatsApp bhej doon: Aaj ki sabhi meeting cancel hai?'). Do NOT emit the action tag until they confirm.",
+    '- Once the user confirms (e.g. "haan", "yes", "bhej de", "send it") — OR if they already confirmed — confirm in one short sentence AND append this hidden tag at the very end (never read aloud): <<action:{"type":"whatsapp","to":"<Exact contact name or +91 phone>","message":"<clean message text>"}>>',
+    "- Write the message naturally in the language the user asked for (Hinglish/English/Hindi). Never invent a phone number that isn't in Contacts.",
+    ...(contacts.length > 0
+      ? [
+          "Saved Contacts Directory (for WhatsApp actions):",
+          ...contacts
+            .slice(0, 40)
+            .map((c) => `- ${c.name}: ${c.phone}${c.relationship ? ` (${c.relationship})` : ""}`),
+        ]
+      : ["Saved Contacts Directory: (empty — ask the user for the phone number if they want to send a WhatsApp message)."]),
   );
 
   if (liveContext) {
@@ -652,11 +670,37 @@ async function runClaudeTurn(
   history.push({ role: "assistant", content: reply.content });
 
   const ending = reply.text.includes(END_MARKER);
-  const stateTag = reply.text.match(STATE_TAG_RE)?.pop();
+
+  // Extract any hidden <<action:{...}>> tags BEFORE stripping tags for speech.
+  const actions: Array<{ type: string; to: string; message: string }> = [];
+  let actMatch: RegExpExecArray | null;
+  ACTION_TAG_RE.lastIndex = 0;
+  while ((actMatch = ACTION_TAG_RE.exec(reply.text)) !== null) {
+    try {
+      const parsed = JSON.parse(actMatch[1]) as {
+        type?: string;
+        to?: string;
+        message?: string;
+      };
+      if (parsed.to && parsed.message) {
+        actions.push({
+          type: (parsed.type || "whatsapp").toLowerCase(),
+          to: String(parsed.to).trim(),
+          message: String(parsed.message).trim(),
+        });
+      }
+    } catch {
+      console.warn("Failed to parse action tag");
+    }
+  }
+
+  const textWithoutActions = reply.text.replace(ACTION_TAG_RE, "");
+  const stateTag = textWithoutActions.match(STATE_TAG_RE)?.pop();
   const agendaDone = stateTag ? stateTag.slice(2, -2).trim() : "";
   if (stateTag) console.log(`Agenda ${agendaDone}`);
 
-  const spoken = reply.text.replace(STATE_TAG_RE, "").replace(END_MARKER, "").trim() || "Okay.";
+  const spoken =
+    textWithoutActions.replace(STATE_TAG_RE, "").replace(END_MARKER, "").trim() || "Okay.";
 
   const log = existingLog || (await ensureCallLog(env, meta));
   log.model = reply.usedModel;
@@ -668,6 +712,48 @@ async function runClaudeTurn(
     text: spoken,
     at: new Date().toISOString(),
   });
+
+  // Dispatch any requested WhatsApp / n8n actions cleanly in the background
+  if (actions.length > 0) {
+    const contacts = await getContacts(env);
+    for (const act of actions.slice(0, 3)) {
+      const matched = contacts.find(
+        (c) =>
+          c.name.toLowerCase() === act.to.toLowerCase() ||
+          c.name.toLowerCase().includes(act.to.toLowerCase()),
+      );
+      const normPhone = matched ? normalizePhone(matched.phone) : normalizePhone(act.to);
+      const isPhone = /^\+\d{7,15}$/.test(normPhone);
+      const phoneDigits = isPhone ? normPhone.replace(/[^\d]/g, "") : "";
+      const actionPayload = {
+        type: act.type,
+        to: act.to,
+        contactId: matched?.id || "",
+        contactName: matched?.name || "",
+        phone: isPhone ? normPhone : "",
+        phoneDigits,
+        waChatId: phoneDigits ? `${phoneDigits}@c.us` : "",
+        message: act.message,
+      };
+      log.transcript.push({
+        role: "system",
+        text: isPhone
+          ? `Action dispatched → ${act.type.toUpperCase()} to ${matched?.name || normPhone} (${normPhone}): "${act.message}"`
+          : `Action skipped → Contact "${act.to}" not found in Contacts Directory.`,
+        at: new Date().toISOString(),
+      });
+      if (isPhone) {
+        const dispatch = emitEvent(
+          env,
+          "call.action",
+          { callSid: meta.callSid, action: actionPayload, call: log },
+          log,
+        );
+        if (ctx) ctx.waitUntil(dispatch);
+        else await dispatch;
+      }
+    }
+  }
 
   if (ending) {
     log.endedAt = new Date().toISOString();

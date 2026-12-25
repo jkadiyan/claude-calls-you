@@ -1402,7 +1402,7 @@ var VIEW_META = {
   api: ['API & Security', 'Integration keys, cURL snippets, and full config backups']
 };
 
-var ALL_EVENTS = ['call.started','call.completed','call.summary','call.failed','test.ping'];
+var ALL_EVENTS = ['call.started','call.completed','call.summary','call.action','call.failed','test.ping'];
 var DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
 function esc(s) {
