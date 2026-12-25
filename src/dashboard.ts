@@ -295,6 +295,7 @@ export function renderDashboardPage(): string {
 
       <div class="nav-group">Insights &amp; Apps</div>
       <button class="nav-btn" data-view="history"><span class="ico">&#9742;</span>Call History<span class="nav-badge" id="navCallCount">0</span></button>
+      <button class="nav-btn" data-view="memories"><span class="ico">&#129504;</span>Memory DB<span class="nav-badge" id="navMemCount">0</span></button>
       <button class="nav-btn" data-view="ecosystem"><span class="ico">&#10022;</span>Ecosystem Hub</button>
       <button class="nav-btn" data-view="context"><span class="ico">&#9889;</span>Live Context Feed<span class="nav-badge" id="navCtxCount">0</span></button>
       <button class="nav-btn" data-view="users" id="navUsersBtn"><span class="ico">&#128101;</span>Users &amp; Roles<span class="nav-badge" id="navUserCount">0</span></button>
@@ -913,6 +914,8 @@ export function renderDashboardPage(): string {
             <div class="row" style="gap:18px;margin-top:6px">
               <label class="switch"><input type="checkbox" id="vsBargeIn" /> Interruption detection</label>
               <label class="switch"><input type="checkbox" id="vsAutoSum" /> Auto-summarize calls</label>
+              <label class="switch"><input type="checkbox" id="vsAutoMem" /> Auto-save memories</label>
+              <label class="switch"><input type="checkbox" id="vsInjectMem" /> Recall memories on calls</label>
               <label class="switch"><input type="checkbox" id="vsInjectCtx" /> Inject live context</label>
               <label class="switch"><input type="checkbox" id="vsInjectYt" /> Inject YouTube stats</label>
             </div>
@@ -952,6 +955,68 @@ export function renderDashboardPage(): string {
           </div>
         </div>
         <div id="histList"></div>
+      </section>
+
+      <!-- MEMORY DB -->
+      <section class="view" id="view-memories">
+        <div class="grid g-main-side">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">Long-Term Memory Database</h3>
+                <p class="card-sub">Facts, tasks, budgets, reminders &amp; details remembered across calls (auto-extracted after each call + recalled on future calls)</p>
+              </div>
+              <span class="badge b-blue" id="memTotalBadge">0 saved</span>
+            </div>
+            <div class="row mb">
+              <input type="text" id="memSearch" placeholder="Search key, value, contact..." oninput="renderMemories()" style="max-width:260px" />
+              <select id="memCatFilter" onchange="renderMemories()" style="max-width:160px">
+                <option value="">All categories</option>
+                <option value="fact">fact</option>
+                <option value="preference">preference</option>
+                <option value="task">task</option>
+                <option value="reminder">reminder</option>
+                <option value="finance">finance</option>
+                <option value="contact">contact</option>
+                <option value="idea">idea</option>
+                <option value="note">note</option>
+              </select>
+            </div>
+            <div id="memoriesList"></div>
+          </div>
+
+          <div class="card">
+            <h3 class="card-title mb" id="memFormTitle">Save Memory Manually</h3>
+            <div class="field">
+              <label>Scope (Owner or Specific Contact)</label>
+              <select id="memContact"></select>
+            </div>
+            <div class="field">
+              <label>Category</label>
+              <select id="memCategory">
+                <option value="fact">fact</option>
+                <option value="finance">finance</option>
+                <option value="task">task</option>
+                <option value="reminder">reminder</option>
+                <option value="preference">preference</option>
+                <option value="contact">contact</option>
+                <option value="idea">idea</option>
+                <option value="note">note</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Memory Key (short label)</label>
+              <input type="text" id="memKey" placeholder="e.g. rahul_website_budget" />
+            </div>
+            <div class="field">
+              <label>Value / Detail to Remember</label>
+              <textarea id="memValue" placeholder="e.g. ₹25,000 approved for website redesign, deadline 5 Jan"></textarea>
+            </div>
+            <button class="btn btn-primary" style="width:100%" onclick="saveMemoryItem()">+ Save to Memory DB</button>
+            <div class="divider"></div>
+            <div class="card-sub">Avoid storing passwords/OTPs/card numbers in Memory DB — especially when using a free AI tier.</div>
+          </div>
+        </div>
       </section>
 
       <!-- ECOSYSTEM -->
@@ -1296,6 +1361,7 @@ var STATE = {
   calls: [],
   context: [],
   contacts: [],
+  memories: [],
   editingContactId: null,
   selectedContactIds: [],
   aiKeys: null,
@@ -1314,6 +1380,7 @@ var VIEW_META = {
   schedules: ['Call Scheduler', 'Timezone-aware recurring and one-time automatic calls'],
   voice: ['Voice, Language & AI', 'Live tuning for TTS, Deepgram STT, Claude model, and persona'],
   history: ['Call History & Transcripts', 'Review conversations, agenda progress, and AI summaries'],
+  memories: ['Memory DB', 'Long-term facts, budgets, tasks & details remembered across calls'],
   ecosystem: ['Ecosystem Hub', 'Connect n8n, Telegram, WhatsApp, YouTube, Instagram & webhooks'],
   context: ['Live Context Feed', 'Dynamic notes injected straight into Claude during calls'],
   users: ['Users & Roles', 'Add accounts, assign permissions, and manage access'],
@@ -1458,6 +1525,7 @@ async function refreshAll() {
     STATE.calls = boot.calls;
     STATE.context = boot.context;
     STATE.contacts = boot.contacts || [];
+    STATE.memories = boot.memories || [];
     STATE.aiKeys = boot.aiKeys || null;
     STATE.users = boot.users || [];
     STATE.currentUser = boot.currentUser || null;
@@ -1477,6 +1545,7 @@ function renderAll() {
   document.getElementById('navContactCount').textContent = STATE.contacts.length;
   document.getElementById('navSchedCount').textContent = STATE.schedules.filter(function(s){ return s.enabled; }).length;
   document.getElementById('navCallCount').textContent = STATE.calls.length;
+  document.getElementById('navMemCount').textContent = STATE.memories.length;
   document.getElementById('navCtxCount').textContent = STATE.context.filter(function(c){ return c.enabled; }).length;
   document.getElementById('navUserCount').textContent = STATE.users.length;
   document.getElementById('schedTzBadge').textContent = 'Timezone: ' + (STATE.settings.timezone || 'Asia/Kolkata');
@@ -1499,6 +1568,7 @@ function renderAll() {
   renderSchedules();
   renderVoiceSettings();
   renderHistory();
+  renderMemories();
   renderEcosystem();
   renderContext();
   renderUsers();
@@ -2150,6 +2220,8 @@ function renderVoiceSettings() {
   document.getElementById('vsPipeSec').value = s.pipelineSeconds;
   document.getElementById('vsBargeIn').checked = Boolean(s.bargeInEnabled);
   document.getElementById('vsAutoSum').checked = Boolean(s.autoSummarize);
+  document.getElementById('vsAutoMem').checked = s.autoExtractMemories !== false;
+  document.getElementById('vsInjectMem').checked = s.injectMemories !== false;
   document.getElementById('vsInjectCtx').checked = Boolean(s.injectLiveContext);
   document.getElementById('vsInjectYt').checked = Boolean(s.injectYouTubeStats);
   document.getElementById('vsHistTtl').value = s.historyTtlSeconds || 3600;
@@ -2311,6 +2383,8 @@ async function saveVoiceSettings() {
     pipelineSeconds: Number(document.getElementById('vsPipeSec').value),
     bargeInEnabled: document.getElementById('vsBargeIn').checked,
     autoSummarize: document.getElementById('vsAutoSum').checked,
+    autoExtractMemories: document.getElementById('vsAutoMem').checked,
+    injectMemories: document.getElementById('vsInjectMem').checked,
     injectLiveContext: document.getElementById('vsInjectCtx').checked,
     injectYouTubeStats: document.getElementById('vsInjectYt').checked,
     historyTtlSeconds: Number(document.getElementById('vsHistTtl').value),
@@ -2365,6 +2439,7 @@ function renderHistory() {
         (c.agendaDone ? ' <span class="badge b-blue">' + esc(c.agendaDone) + '</span>' : '') +
         '<div style="font-size:12px;color:var(--muted);margin-top:4px">' + esc(fmtDate(c.startedAt)) + ' · ' + esc(c.toNumber || '') + ' · ' + esc(c.source) + ' · ' + (c.durationSec || 0) + 's · ' + (c.turnCount || 0) + ' turns · ' + esc(c.voice) + ' · <code>' + esc(c.callSid) + '</code></div></div>' +
         '<div class="row">' +
+          '<button class="btn btn-sm" onclick="extractCallMemories(\\'' + esc(c.callSid) + '\\')">Extract Memories</button>' +
           '<button class="btn btn-sm" onclick="summarizeCall(\\'' + esc(c.callSid) + '\\')">Summarize</button>' +
           '<button class="btn btn-sm btn-danger" onclick="removeCallLog(\\'' + esc(c.callSid) + '\\')">Delete</button>' +
         '</div>' +
@@ -2382,6 +2457,118 @@ async function summarizeCall(sid) {
     toast('Summary generated!');
     refreshAll();
   } catch(e) { toast(e.message, 'err'); }
+}
+
+async function extractCallMemories(sid) {
+  try {
+    toast('Extracting memories from call...');
+    var res = await api('/api/calls/' + encodeURIComponent(sid) + '/extract-memories', { method:'POST' });
+    toast('Memories updated: +' + res.added + ' added, ~' + res.updated + ' updated, -' + res.deleted + ' deleted');
+    refreshAll();
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+/* ---------- MEMORY DB ---------- */
+function renderMemories() {
+  var cSel = document.getElementById('memContact');
+  if (cSel) {
+    var prev = cSel.value;
+    cSel.innerHTML = '<option value="">Global (all your calls)</option>' +
+      STATE.contacts.map(function(c){ return '<option value="' + esc(c.id) + '">' + esc(c.name) + ' (' + esc(c.phone) + ')</option>'; }).join('');
+    if (prev) cSel.value = prev;
+  }
+  var badge = document.getElementById('memTotalBadge');
+  if (badge) badge.textContent = STATE.memories.length + ' saved';
+  var wrap = document.getElementById('memoriesList');
+  if (!wrap) return;
+  var q = ((document.getElementById('memSearch') && document.getElementById('memSearch').value) || '').toLowerCase();
+  var cat = (document.getElementById('memCatFilter') && document.getElementById('memCatFilter').value) || '';
+  var list = STATE.memories.filter(function(m){
+    if (cat && m.category !== cat) return false;
+    if (!q) return true;
+    return (m.key + ' ' + m.value + ' ' + (m.contactName || '') + ' ' + m.category).toLowerCase().indexOf(q) >= 0;
+  });
+  if (!list.length) {
+    wrap.innerHTML = '<div class="empty">' + (STATE.memories.length ? 'No matching memories.' : 'No memories saved yet. Tell the assistant to remember something on a call (or add one on the right)!') + '</div>';
+    return;
+  }
+  wrap.innerHTML = list.map(function(m){
+    return '<div class="list-item" style="cursor:default">' +
+      '<div class="grow">' +
+        '<div class="row"><span class="badge b-blue">' + esc(m.category) + '</span>' +
+          (m.contactName ? '<span class="badge b-cyan">' + esc(m.contactName) + '</span>' : '<span class="badge b-muted">Global</span>') +
+          '<strong><code>' + esc(m.key) + '</code></strong>' +
+        '</div>' +
+        '<div style="font-size:13px;color:#e2e8f0;margin-top:6px;white-space:pre-wrap">' + esc(m.value) + '</div>' +
+        '<div style="font-size:11px;color:var(--dim);margin-top:4px">Updated: ' + esc(fmtDate(m.updatedAt)) + (m.sourceCallSid ? ' · from call <code>' + esc(m.sourceCallSid) + '</code>' : '') + '</div>' +
+      '</div>' +
+      '<div class="row">' +
+        '<button class="btn btn-sm" onclick="editMemoryItem(\\'' + esc(m.id) + '\\')">Edit</button>' +
+        '<button class="btn btn-sm btn-danger" onclick="deleteMemoryItem(\\'' + esc(m.id) + '\\')">Delete</button>' +
+      '</div></div>';
+  }).join('');
+}
+
+async function saveMemoryItem() {
+  var cId = document.getElementById('memContact').value;
+  var cObj = cId ? STATE.contacts.find(function(x){ return x.id === cId; }) : null;
+  var key = document.getElementById('memKey').value.trim();
+  var value = document.getElementById('memValue').value.trim();
+  var category = document.getElementById('memCategory').value;
+  if (!key || !value) return toast('Enter both key and value', 'err');
+  try {
+    var res = await api('/api/memories', {
+      method:'POST',
+      body: JSON.stringify({ contactId: cId, contactName: cObj ? cObj.name : undefined, category: category, key: key, value: value })
+    });
+    STATE.memories = res.memories;
+    document.getElementById('memKey').value = '';
+    document.getElementById('memValue').value = '';
+    toast(res.updated ? 'Memory updated!' : 'Saved to Memory DB!');
+    renderAll();
+  } catch(e) { toast(e.message, 'err'); }
+}
+
+function editMemoryItem(id) {
+  var m = STATE.memories.find(function(x){ return x.id === id; });
+  if (!m) return;
+  openModal({
+    title: 'Edit Memory: ' + m.key,
+    bodyHtml:
+      '<div class="field"><label>Category</label><select id="mMemCat">' +
+        ['fact','finance','task','reminder','preference','contact','idea','note'].map(function(c){
+          return '<option value="' + c + '"' + (c === m.category ? ' selected' : '') + '>' + c + '</option>';
+        }).join('') +
+      '</select></div>' +
+      '<div class="field"><label>Value / Detail</label><textarea id="mMemVal">' + esc(m.value) + '</textarea></div>',
+    okText: 'Save Changes',
+    onConfirm: function() {
+      var val = document.getElementById('mMemVal').value.trim();
+      var cat = document.getElementById('mMemCat').value;
+      if (!val) { setModalError('Value cannot be empty.'); return false; }
+      api('/api/memories/' + encodeURIComponent(id), { method:'PUT', body: JSON.stringify({ value: val, category: cat }) })
+        .then(function(res){ STATE.memories = res.memories; toast('Memory updated'); renderAll(); })
+        .catch(function(e){ toast(e.message, 'err'); });
+    }
+  });
+}
+
+function deleteMemoryItem(id) {
+  var m = STATE.memories.find(function(x){ return x.id === id; });
+  showConfirm({
+    title: 'Delete Memory',
+    message: 'Forget "' + (m ? m.key : 'this item') + '" permanently?',
+    okText: 'Forget',
+    danger: true,
+    onConfirm: async function() {
+      try {
+        var res = await api('/api/memories/' + encodeURIComponent(id), { method:'DELETE' });
+        STATE.memories = res.memories;
+        toast('Memory deleted');
+        renderAll();
+      } catch(e) { toast(e.message, 'err'); }
+    }
+  });
 }
 
 function removeCallLog(sid) {

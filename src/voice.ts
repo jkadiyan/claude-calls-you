@@ -1,5 +1,10 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { buildLiveContextBlock, emitEvent, generateCallSummary } from "./integrations";
+import {
+  buildLiveContextBlock,
+  emitEvent,
+  extractAndSaveMemories,
+  generateCallSummary,
+} from "./integrations";
 import { generateWithFallback, getProviderModel } from "./llm";
 import {
   getAgendas,
@@ -148,7 +153,7 @@ async function buildSystemPrompt(
     PERSONA_PRESETS[settings.personaPreset] ||
     PERSONA_PRESETS.assistant;
 
-  const liveContext = await buildLiveContextBlock(env, meta.extraContext);
+  const liveContext = await buildLiveContextBlock(env, meta.extraContext, meta.contactId);
 
   const lines: string[] = [
     `You are ${settings.assistantName || "Claude"}, talking to the user on a live phone call.`,
@@ -160,6 +165,10 @@ async function buildSystemPrompt(
   } else {
     lines.push(`Purpose of this call: ${meta.purpose || env.CALL_PURPOSE}.`);
   }
+
+  lines.push(
+    "You have a persistent long-term memory database saved across calls. If the user asks you to remember, save, note, update, or forget any detail (fact, task, reminder, budget, date, preference, idea), confirm warmly in one short sentence — it is automatically saved right after the call. When the user asks about something saved earlier, answer directly from your memory context below.",
+  );
 
   if (liveContext) {
     lines.push(
@@ -426,6 +435,13 @@ export async function finalizeAndNotifyCall(
   if (settings.autoSummarize && !log.summary && log.transcript.length >= 2) {
     const summary = await generateCallSummary(env, log);
     if (summary) log.summary = summary;
+  }
+
+  if (settings.autoExtractMemories && log.transcript.length >= 2) {
+    const memRes = await extractAndSaveMemories(env, log);
+    if (memRes.added || memRes.updated || memRes.deleted) {
+      console.log(`Memories updated: +${memRes.added} ~${memRes.updated} -${memRes.deleted}`);
+    }
   }
 
   await saveCallLog(env, log, settings.logRetentionDays);

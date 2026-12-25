@@ -2,11 +2,15 @@ import { generateWithFallback } from "./llm";
 import {
   getContextItems,
   getIntegrations,
+  getMemories,
   getSettings,
   getYouTubeSnapshot,
   hmacSha256Hex,
+  normalizeMemoryKey,
   saveIntegrations,
+  saveMemories,
   saveYouTubeSnapshot,
+  uid,
 } from "./store";
 import {
   CallEvent,
@@ -14,6 +18,8 @@ import {
   CallSummary,
   Env,
   IntegrationsConfig,
+  MemoryCategory,
+  MemoryItem,
   YouTubeSnapshot,
   YouTubeVideo,
 } from "./types";
@@ -290,15 +296,37 @@ export async function fetchYouTubeStats(env: Env): Promise<{
   }
 }
 
-export async function buildLiveContextBlock(env: Env, extraContext?: string): Promise<string> {
-  const [settings, cfg, items, ytSnap] = await Promise.all([
+export async function buildLiveContextBlock(
+  env: Env,
+  extraContext?: string,
+  contactId?: string,
+): Promise<string> {
+  const [settings, cfg, items, ytSnap, memories] = await Promise.all([
     getSettings(env),
     getIntegrations(env),
     getContextItems(env),
     getYouTubeSnapshot(env),
+    getMemories(env),
   ]);
 
   const sections: string[] = [];
+
+  if (settings.injectMemories && memories.length > 0) {
+    const scoped = memories
+      .filter((m) => !m.contactId || (contactId && m.contactId === contactId))
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, 40);
+    if (scoped.length > 0) {
+      const memLines = scoped.map((m) => {
+        const who = m.contactId ? `[${m.contactName || "contact"}] ` : "";
+        return `- ${who}(${m.category}) ${m.key}: ${m.value}`;
+      });
+      sections.push(
+        "Long-term memory database (facts, details, tasks, preferences saved from previous calls — recall them accurately whenever the user asks, and confirm clearly whenever the user asks you to save/update/forget something so it gets saved after the call):\n" +
+          memLines.join("\n"),
+      );
+    }
+  }
 
   if (extraContext?.trim()) {
     sections.push(`Call-specific context:\n${extraContext.trim()}`);
@@ -331,6 +359,132 @@ export async function buildLiveContextBlock(env: Env, extraContext?: string): Pr
   }
 
   return sections.join("\n\n");
+}
+
+export async function extractAndSaveMemories(
+  env: Env,
+  log: CallLog,
+): Promise<{ added: number; updated: number; deleted: number; items: MemoryItem[] }> {
+  const empty = { added: 0, updated: 0, deleted: 0, items: [] as MemoryItem[] };
+  if (!log.transcript || log.transcript.length === 0) return empty;
+  const settings = await getSettings(env);
+  const transcriptText = log.transcript
+    .filter((t) => t.role !== "system")
+    .map((t) => `${t.role === "assistant" ? settings.assistantName : "User"}: ${t.text}`)
+    .join("\n");
+  if (!transcriptText.trim()) return empty;
+
+  const existing = await getMemories(env);
+  const scopeContactId = log.contactId || "";
+  const existingScoped = existing
+    .filter((m) => (m.contactId || "") === scopeContactId)
+    .slice(0, 40)
+    .map((m) => `- ${m.key} (${m.category}): ${m.value}`)
+    .join("\n");
+
+  const prompt = [
+    "Extract ONLY durable facts, details, preferences, tasks, reminders, budgets, dates, names, ideas, or updates that the USER explicitly asked to remember or clearly shared for future calls.",
+    "Do NOT save greetings, filler, small talk, or assistant questions.",
+    "If the user updated an existing fact, reuse the exact existing key with action='upsert'.",
+    "If the user asked to forget/delete an existing fact, return action='delete' with that key.",
+    'Return ONLY a valid JSON array (or [] if nothing worth saving), e.g.: [{"action":"upsert","category":"finance","key":"rahul_website_budget","value":"₹25,000 approved"}]',
+    "Allowed categories: fact, preference, task, reminder, contact, finance, idea, note.",
+    existingScoped ? `Existing memory keys:\n${existingScoped}` : "Existing memory keys: (none)",
+  ].join("\n");
+
+  try {
+    const res = await generateWithFallback({
+      env,
+      settings,
+      maxTokens: 900,
+      timeoutMs: 15_000,
+      system: prompt,
+      history: [{ role: "user", content: transcriptText }],
+    });
+    const arrMatch = res.text.match(/\[[\s\S]*\]/);
+    if (!arrMatch) return empty;
+    const ops = JSON.parse(arrMatch[0]) as Array<{
+      action?: string;
+      category?: string;
+      key?: string;
+      value?: string;
+    }>;
+    if (!Array.isArray(ops) || ops.length === 0) return empty;
+
+    const validCats: MemoryCategory[] = [
+      "fact",
+      "preference",
+      "task",
+      "reminder",
+      "contact",
+      "finance",
+      "idea",
+      "note",
+    ];
+    let added = 0;
+    let updated = 0;
+    let deleted = 0;
+    const now = new Date().toISOString();
+
+    for (const op of ops.slice(0, 15)) {
+      const rawKey = (op.key || "").trim();
+      if (!rawKey) continue;
+      const normKey = normalizeMemoryKey(rawKey);
+      if (!normKey) continue;
+
+      const idx = existing.findIndex(
+        (m) => (m.contactId || "") === scopeContactId && normalizeMemoryKey(m.key) === normKey,
+      );
+      if (op.action === "delete") {
+        if (idx >= 0) {
+          existing.splice(idx, 1);
+          deleted++;
+        }
+        continue;
+      }
+
+      const val = (op.value || "").trim().slice(0, 600);
+      if (!val) continue;
+      const cat: MemoryCategory = validCats.includes(op.category as MemoryCategory)
+        ? (op.category as MemoryCategory)
+        : "fact";
+
+      if (idx >= 0) {
+        existing[idx] = {
+          ...existing[idx],
+          category: cat,
+          key: normKey,
+          value: val,
+          sourceCallSid: log.callSid,
+          updatedAt: now,
+        };
+        const [moved] = existing.splice(idx, 1);
+        existing.unshift(moved);
+        updated++;
+      } else {
+        existing.unshift({
+          id: uid("mem"),
+          contactId: scopeContactId,
+          contactName: log.contactName || undefined,
+          category: cat,
+          key: normKey,
+          value: val,
+          sourceCallSid: log.callSid,
+          createdAt: now,
+          updatedAt: now,
+        });
+        added++;
+      }
+    }
+
+    if (added || updated || deleted) {
+      await saveMemories(env, existing);
+    }
+    return { added, updated, deleted, items: existing };
+  } catch (err) {
+    console.error("Memory extraction failed:", err);
+    return empty;
+  }
 }
 
 export async function generateCallSummary(env: Env, log: CallLog): Promise<CallSummary | null> {

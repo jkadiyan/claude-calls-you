@@ -1,6 +1,7 @@
 import { renderDashboardPage, renderLoginPage } from "./dashboard";
 import {
   emitEvent,
+  extractAndSaveMemories,
   fetchYouTubeStats,
   generateCallSummary,
   postWebhook,
@@ -22,6 +23,7 @@ import {
   getContacts,
   getContextItems,
   getIntegrations,
+  getMemories,
   getSchedules,
   getSessionByRawToken,
   getSettings,
@@ -29,6 +31,7 @@ import {
   getYouTubeSnapshot,
   hashPassword,
   listCallLogs,
+  normalizeMemoryKey,
   normalizePhone,
   randomToken,
   resolveSecretUpdate,
@@ -42,10 +45,12 @@ import {
   saveContacts,
   saveContextItems,
   saveIntegrations,
+  saveMemories,
   saveSchedules,
   saveSettings,
   saveUsers,
   uid,
+  upsertMemory,
   verifyPassword,
 } from "./store";
 import {
@@ -61,6 +66,8 @@ import {
   DashboardUser,
   Env,
   IntegrationsConfig,
+  MemoryCategory,
+  MemoryItem,
   RuntimeEnv,
   UserRole,
 } from "./types";
@@ -250,6 +257,42 @@ async function handleApi(
     return json({ calls: await listCallLogs(env, limit) });
   }
 
+  // External / Ecosystem Memory DB API (GET/POST with X-API-Key or Admin Session)
+  if (path === "/api/memories" && method === "GET") {
+    if (!(await isIntegrationAuthorized(request, env))) {
+      return json({ error: "Unauthorized." }, 401);
+    }
+    return json({ memories: await getMemories(env) });
+  }
+
+  if (path === "/api/memories" && method === "POST") {
+    const sess = await getAdminSession(request, env);
+    if (sess && !hasRole(sess, ["admin", "editor"])) {
+      return json({ error: "Viewer role is read-only." }, 403);
+    }
+    if (!sess && !(await isIntegrationAuthorized(request, env))) {
+      return json({ error: "Unauthorized." }, 401);
+    }
+    const body = await readJson<{
+      contactId?: string;
+      contactName?: string;
+      category?: MemoryCategory;
+      key?: string;
+      value?: string;
+    }>(request);
+    if (!body.key?.trim() || !body.value?.trim()) {
+      return json({ error: "Both key and value are required." }, 400);
+    }
+    const res = await upsertMemory(env, {
+      contactId: body.contactId || "",
+      contactName: body.contactName || undefined,
+      category: body.category || "fact",
+      key: body.key,
+      value: body.value,
+    });
+    return json({ ok: true, memory: res.item, updated: res.updated, memories: res.items });
+  }
+
   // ---------- Everything below requires authenticated dashboard session ----------
   const session = await getAdminSession(request, env);
   if (!session) {
@@ -275,7 +318,7 @@ async function handleApi(
 
   if (path === "/api/bootstrap" && method === "GET") {
     ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
-    const [settings, agendas, schedules, integrations, calls, context, contacts, youtubeSnapshot, rawUsers, rawAiKeys] =
+    const [settings, agendas, schedules, integrations, calls, context, contacts, memories, youtubeSnapshot, rawUsers, rawAiKeys] =
       await Promise.all([
         getSettings(env),
         getAgendas(env),
@@ -284,6 +327,7 @@ async function handleApi(
         listCallLogs(env, 50),
         getContextItems(env),
         getContacts(env),
+        getMemories(env),
         getYouTubeSnapshot(env),
         hasRole(session, ["admin"]) ? ensureEnvSeedAdmin(env) : Promise.resolve([] as DashboardUser[]),
         hasRole(session, ["admin"]) ? getAIKeys(env) : Promise.resolve(null),
@@ -306,6 +350,7 @@ async function handleApi(
       calls,
       context,
       contacts,
+      memories,
       youtubeSnapshot,
     });
   }
@@ -662,6 +707,41 @@ async function handleApi(
     return json({ ok: true, schedules: next });
   }
 
+  // Memory DB edit/delete + extract from past call
+  if (path.startsWith("/api/memories/") && method === "PUT") {
+    const id = decodeURIComponent(path.slice("/api/memories/".length));
+    const body = await readJson<Partial<MemoryItem>>(request);
+    const items = await getMemories(env);
+    const idx = items.findIndex((m) => m.id === id);
+    if (idx === -1) return json({ error: "Memory not found." }, 404);
+    items[idx] = {
+      ...items[idx],
+      category: body.category || items[idx].category,
+      key: body.key !== undefined ? normalizeMemoryKey(body.key) || items[idx].key : items[idx].key,
+      value: body.value !== undefined ? String(body.value).trim().slice(0, 600) : items[idx].value,
+      contactId: body.contactId !== undefined ? body.contactId : items[idx].contactId,
+      contactName: body.contactName !== undefined ? body.contactName : items[idx].contactName,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveMemories(env, items);
+    return json({ ok: true, memory: items[idx], memories: items });
+  }
+
+  if (path.startsWith("/api/memories/") && method === "DELETE") {
+    const id = decodeURIComponent(path.slice("/api/memories/".length));
+    const next = (await getMemories(env)).filter((m) => m.id !== id);
+    await saveMemories(env, next);
+    return json({ ok: true, memories: next });
+  }
+
+  if (path.startsWith("/api/calls/") && path.endsWith("/extract-memories") && method === "POST") {
+    const sid = decodeURIComponent(path.slice("/api/calls/".length, -"/extract-memories".length));
+    const log = await getCallLog(env, sid);
+    if (!log) return json({ error: "Call not found." }, 404);
+    const result = await extractAndSaveMemories(env, log);
+    return json({ ok: true, ...result });
+  }
+
   // Calls history actions
   if (path.startsWith("/api/calls/") && path.endsWith("/summarize") && method === "POST") {
     const sid = decodeURIComponent(path.slice("/api/calls/".length, -"/summarize".length));
@@ -987,22 +1067,24 @@ async function handleApi(
 
   // Backup Export / Import (excludes raw secrets for safety)
   if (path === "/api/backup" && method === "GET") {
-    const [settings, agendas, schedules, context, contacts, integrations] = await Promise.all([
+    const [settings, agendas, schedules, context, contacts, memories, integrations] = await Promise.all([
       getSettings(env),
       getAgendas(env),
       getSchedules(env),
       getContextItems(env),
       getContacts(env),
+      getMemories(env),
       getIntegrations(env),
     ]);
     return json({
-      version: 3,
+      version: 4,
       exportedAt: new Date().toISOString(),
       settings,
       agendas,
       schedules,
       context,
       contacts,
+      memories,
       integrations: sanitizeIntegrationsForClient(integrations),
     });
   }
@@ -1014,12 +1096,14 @@ async function handleApi(
       schedules?: CallSchedule[];
       context?: ContextItem[];
       contacts?: Contact[];
+      memories?: MemoryItem[];
     }>(request);
     if (body.settings) await saveSettings(env, body.settings);
     if (Array.isArray(body.agendas) && body.agendas.length > 0) await saveAgendas(env, body.agendas);
     if (Array.isArray(body.schedules)) await saveSchedules(env, body.schedules);
     if (Array.isArray(body.context)) await saveContextItems(env, body.context);
     if (Array.isArray(body.contacts)) await saveContacts(env, body.contacts);
+    if (Array.isArray(body.memories)) await saveMemories(env, body.memories);
     return json({ ok: true });
   }
 

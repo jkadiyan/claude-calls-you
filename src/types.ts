@@ -86,6 +86,8 @@ export interface AppSettings {
   historyTtlSeconds: number;
   logRetentionDays: number;
   autoSummarize: boolean;
+  autoExtractMemories: boolean;
+  injectMemories: boolean;
   injectLiveContext: boolean;
   injectYouTubeStats: boolean;
   activeAgendaId: string;
@@ -388,6 +390,28 @@ export interface Contact {
   languageModeOverride: "" | LanguageMode;
   callCount: number;
   lastCalledAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MemoryCategory =
+  | "fact"
+  | "preference"
+  | "task"
+  | "reminder"
+  | "contact"
+  | "finance"
+  | "idea"
+  | "note";
+
+export interface MemoryItem {
+  id: string;
+  contactId: string; // "" = global/owner memory
+  contactName?: string;
+  category: MemoryCategory;
+  key: string;
+  value: string;
+  sourceCallSid?: string;
   createdAt: string;
   updatedAt: string;
 }

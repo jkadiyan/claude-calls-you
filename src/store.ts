@@ -11,6 +11,7 @@ import {
   DashboardUser,
   Env,
   IntegrationsConfig,
+  MemoryItem,
   PublicUser,
   RuntimeEnv,
   YouTubeSnapshot,
@@ -23,6 +24,7 @@ const KEYS = {
   integrations: "cfg:integrations",
   context: "cfg:context",
   contacts: "cfg:contacts",
+  memories: "cfg:memories",
   aiKeys: "cfg:ai_keys",
   users: "cfg:users",
   session: (hash: string) => `sess:${hash}`,
@@ -137,6 +139,8 @@ export function defaultSettings(env: Env): AppSettings {
     historyTtlSeconds: 3600,
     logRetentionDays: 30,
     autoSummarize: true,
+    autoExtractMemories: true,
+    injectMemories: true,
     injectLiveContext: true,
     injectYouTubeStats: true,
     activeAgendaId: "default-checkin",
@@ -756,6 +760,89 @@ export async function getContacts(env: Env): Promise<Contact[]> {
 export async function saveContacts(env: Env, contacts: Contact[]): Promise<Contact[]> {
   await env.CALLS.put(KEYS.contacts, JSON.stringify(contacts.slice(0, 500)));
   return contacts.slice(0, 500);
+}
+
+// ---------- Long-Term Memory Database ----------
+
+const MAX_MEMORIES = 250;
+
+export async function getMemories(env: Env): Promise<MemoryItem[]> {
+  const raw = await env.CALLS.get(KEYS.memories);
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw) as MemoryItem[];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveMemories(env: Env, items: MemoryItem[]): Promise<MemoryItem[]> {
+  const trimmed = items.slice(0, MAX_MEMORIES);
+  await env.CALLS.put(KEYS.memories, JSON.stringify(trimmed));
+  return trimmed;
+}
+
+export function normalizeMemoryKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097f]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 60);
+}
+
+export async function upsertMemory(
+  env: Env,
+  input: {
+    contactId?: string;
+    contactName?: string;
+    category?: MemoryItem["category"];
+    key: string;
+    value: string;
+    sourceCallSid?: string;
+  },
+): Promise<{ item: MemoryItem; items: MemoryItem[]; updated: boolean }> {
+  const items = await getMemories(env);
+  const contactId = (input.contactId || "").trim();
+  const key = normalizeMemoryKey(input.key) || input.key.trim().slice(0, 60);
+  const value = input.value.trim().slice(0, 600);
+  const category: MemoryItem["category"] = input.category || "fact";
+  const now = new Date().toISOString();
+
+  const existingIdx = items.findIndex(
+    (m) => (m.contactId || "") === contactId && normalizeMemoryKey(m.key) === normalizeMemoryKey(key),
+  );
+  if (existingIdx >= 0) {
+    items[existingIdx] = {
+      ...items[existingIdx],
+      category,
+      key,
+      value,
+      contactName: input.contactName ?? items[existingIdx].contactName,
+      sourceCallSid: input.sourceCallSid ?? items[existingIdx].sourceCallSid,
+      updatedAt: now,
+    };
+    const [moved] = items.splice(existingIdx, 1);
+    items.unshift(moved);
+    await saveMemories(env, items);
+    return { item: moved, items, updated: true };
+  }
+
+  const created: MemoryItem = {
+    id: uid("mem"),
+    contactId,
+    contactName: input.contactName || undefined,
+    category,
+    key,
+    value,
+    sourceCallSid: input.sourceCallSid || undefined,
+    createdAt: now,
+    updatedAt: now,
+  };
+  items.unshift(created);
+  await saveMemories(env, items);
+  return { item: created, items, updated: false };
 }
 
 // ---------- AI Provider API Keys (never included in backups) ----------
