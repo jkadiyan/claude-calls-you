@@ -1,17 +1,63 @@
-export function renderLoginPage(): string {
+export interface BrandingOptions {
+  brandName?: string;
+  brandSubtitle?: string;
+  brandLogoText?: string;
+  brandLogoUrl?: string;
+  brandColor1?: string;
+  brandColor2?: string;
+}
+
+function escHtml(s: string): string {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeHexColor(val: string | undefined, fallback: string): string {
+  return val && /^#[0-9a-fA-F]{3,8}$/.test(val.trim()) ? val.trim() : fallback;
+}
+
+function safeLogoUrl(val: string | undefined): string {
+  const s = (val || "").trim();
+  return /^https?:\/\//i.test(s) ? s : "";
+}
+
+function resolveBranding(b?: BrandingOptions) {
+  return {
+    name: (b?.brandName || "Claude Calls You").trim() || "Claude Calls You",
+    sub: (b?.brandSubtitle || "Ecosystem Command Center").trim(),
+    logoText: (b?.brandLogoText || "CC").trim().slice(0, 4) || "CC",
+    logoUrl: safeLogoUrl(b?.brandLogoUrl),
+    c1: safeHexColor(b?.brandColor1, "#6366f1"),
+    c2: safeHexColor(b?.brandColor2, "#10b981"),
+  };
+}
+
+function renderLogoInner(br: ReturnType<typeof resolveBranding>): string {
+  if (br.logoUrl) {
+    return `<img src="${escHtml(br.logoUrl)}" alt="${escHtml(br.name)}" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />`;
+  }
+  return escHtml(br.logoText);
+}
+
+export function renderLoginPage(branding?: BrandingOptions): string {
+  const br = resolveBranding(branding);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Claude Calls You — Sign In</title>
+<title>${escHtml(br.name)} — Sign In</title>
 <style>
   :root{--bg:#0b0f17;--card:#121826;--border:#233047;--text:#e6edf7;--muted:#93a4bd;--accent:#6366f1;--green:#10b981;--danger:#f43f5e}
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 20% 20%,rgba(99,102,241,.2),transparent 45%),radial-gradient(circle at 80% 80%,rgba(16,185,129,.14),transparent 42%),var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;padding:20px}
   .card{width:100%;max-width:430px;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:34px 30px;box-shadow:0 24px 60px rgba(0,0,0,.48)}
   .brand{display:flex;align-items:center;gap:12px;margin-bottom:20px}
-  .logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,#6366f1,#10b981);display:grid;place-items:center;font-size:19px;font-weight:800;color:#fff}
+  .logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,${br.c1},${br.c2});display:grid;place-items:center;font-size:18px;font-weight:800;color:#fff;overflow:hidden;flex-shrink:0}
   h1{font-size:21px;margin:0}
   .sub{color:var(--muted);font-size:13px;margin:2px 0 0}
   label{display:block;font-size:12.5px;color:var(--muted);margin:14px 0 6px;font-weight:600}
@@ -28,10 +74,10 @@ export function renderLoginPage(): string {
 <body>
   <div class="card">
     <div class="brand">
-      <div class="logo">CC</div>
+      <div class="logo">${renderLogoInner(br)}</div>
       <div>
-        <h1>Claude Calls You</h1>
-        <p class="sub">AI Calling Command Center</p>
+        <h1>${escHtml(br.name)}</h1>
+        <p class="sub">${escHtml(br.sub)}</p>
       </div>
     </div>
     <form id="loginForm">
@@ -81,13 +127,14 @@ document.getElementById('loginForm').addEventListener('submit', async function(e
 </html>`;
 }
 
-export function renderDashboardPage(): string {
+export function renderDashboardPage(branding?: BrandingOptions): string {
+  const br = resolveBranding(branding);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Claude Calls You — Admin Dashboard</title>
+<title>${escHtml(br.name)} — Admin Dashboard</title>
 <style>
   :root{
     --bg:#0a0e17;
@@ -279,10 +326,10 @@ export function renderDashboardPage(): string {
 <div class="app">
   <aside class="sidebar" id="sidebar">
     <div class="brand">
-      <div class="logo">CC</div>
-      <div>
-        <div class="brand-title">Claude Calls You</div>
-        <div class="brand-sub">Ecosystem Command Center</div>
+      <div class="logo" id="sideLogo" style="background:linear-gradient(135deg,${br.c1},${br.c2});overflow:hidden">${renderLogoInner(br)}</div>
+      <div style="min-width:0">
+        <div class="brand-title" id="sideBrandName">${escHtml(br.name)}</div>
+        <div class="brand-sub" id="sideBrandSub">${escHtml(br.sub)}</div>
       </div>
     </div>
     <nav class="nav">
@@ -300,6 +347,7 @@ export function renderDashboardPage(): string {
       <button class="nav-btn" data-view="context"><span class="ico">&#9889;</span>Live Context Feed<span class="nav-badge" id="navCtxCount">0</span></button>
       <button class="nav-btn" data-view="users" id="navUsersBtn"><span class="ico">&#128101;</span>Users &amp; Roles<span class="nav-badge" id="navUserCount">0</span></button>
       <button class="nav-btn" data-view="api" id="navApiBtn"><span class="ico">&#128273;</span>API &amp; Security</button>
+      <button class="nav-btn" data-view="settings" id="navSettingsBtn"><span class="ico">&#9881;</span>Settings</button>
     </nav>
     <div class="sidebar-foot">
       <div style="padding:8px 10px;background:#111928;border:1px solid var(--border);border-radius:10px">
@@ -1305,6 +1353,76 @@ export function renderDashboardPage(): string {
         </div>
       </section>
 
+      <!-- SETTINGS & BRANDING -->
+      <section class="view" id="view-settings">
+        <div class="grid g-main-side">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">Branding &amp; Logo</h3>
+                <p class="card-sub">Customize the sidebar, login page, and browser tab title instantly</p>
+              </div>
+            </div>
+            <div class="grid g-2">
+              <div class="field">
+                <label>Brand / App Name</label>
+                <input type="text" id="setBrandName" placeholder="e.g. Luxefer Calls" oninput="updateBrandPreview()" />
+              </div>
+              <div class="field">
+                <label>Logo Monogram (1–4 chars)</label>
+                <input type="text" id="setBrandLogoText" maxlength="4" placeholder="e.g. LX" oninput="updateBrandPreview()" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Subtitle / Tagline</label>
+              <input type="text" id="setBrandSub" placeholder="e.g. AI Calling Command Center" oninput="updateBrandPreview()" />
+            </div>
+            <div class="field">
+              <label>Logo Image URL (optional — overrides monogram)</label>
+              <input type="url" id="setBrandLogoUrl" placeholder="https://example.com/logo.png" oninput="updateBrandPreview()" />
+            </div>
+            <div class="grid g-2">
+              <div class="field">
+                <label>Logo Gradient Start</label>
+                <input type="color" id="setBrandC1" value="#6366f1" oninput="updateBrandPreview()" style="height:40px;padding:4px" />
+              </div>
+              <div class="field">
+                <label>Logo Gradient End</label>
+                <input type="color" id="setBrandC2" value="#10b981" oninput="updateBrandPreview()" style="height:40px;padding:4px" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Quick Color Presets</label>
+              <div class="day-pills">
+                <button type="button" class="day-pill" onclick="applyBrandPreset('#6366f1','#10b981')">Indigo · Emerald</button>
+                <button type="button" class="day-pill" onclick="applyBrandPreset('#d97706','#fbbf24')">Luxefer Gold</button>
+                <button type="button" class="day-pill" onclick="applyBrandPreset('#0284c7','#06b6d4')">Ocean Cyan</button>
+                <button type="button" class="day-pill" onclick="applyBrandPreset('#e11d48','#7c3aed')">Rose Violet</button>
+              </div>
+            </div>
+            <div class="row-between mt">
+              <button class="btn btn-sm" type="button" onclick="resetBrandDefaults()">Reset Default</button>
+              <button class="btn btn-primary" type="button" onclick="saveBrandSettings()">Save Branding &amp; Settings</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 class="card-title mb">Live Preview</h3>
+            <div style="background:#0e1421;border:1px solid var(--border);border-radius:14px;padding:22px;margin-bottom:16px">
+              <div style="font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px">Sidebar &amp; Login Header</div>
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="logo" id="prevLogo" style="width:44px;height:44px;border-radius:12px;overflow:hidden;font-size:16px">CC</div>
+                <div style="min-width:0">
+                  <div style="font-weight:700;font-size:16px" id="prevName">Claude Calls You</div>
+                  <div style="font-size:12.5px;color:var(--muted)" id="prevSub">Ecosystem Command Center</div>
+                </div>
+              </div>
+            </div>
+            <p class="card-sub">Changes apply immediately across the sidebar, login page, and browser tab title for all users (saved in Cloudflare KV — no redeploy needed).</p>
+          </div>
+        </div>
+      </section>
+
       <!-- API & SECURITY -->
       <section class="view" id="view-api">
         <div class="grid g-2">
@@ -1399,7 +1517,8 @@ var VIEW_META = {
   ecosystem: ['Ecosystem Hub', 'Connect n8n, Telegram, WhatsApp, YouTube, Instagram & webhooks'],
   context: ['Live Context Feed', 'Dynamic notes injected straight into Claude during calls'],
   users: ['Users & Roles', 'Add accounts, assign permissions, and manage access'],
-  api: ['API & Security', 'Integration keys, cURL snippets, and full config backups']
+  api: ['API & Security', 'Integration keys, cURL snippets, and full config backups'],
+  settings: ['Settings', 'Customize your logo, brand name, colors, and dashboard appearance']
 };
 
 var ALL_EVENTS = ['call.started','call.completed','call.summary','call.action','call.failed','test.ping'];
@@ -1573,7 +1692,11 @@ function renderAll() {
     var isAdm = me.role === 'admin';
     document.getElementById('navUsersBtn').style.display = isAdm ? 'flex' : 'none';
     document.getElementById('navApiBtn').style.display = isAdm ? 'flex' : 'none';
+    document.getElementById('navSettingsBtn').style.display = isAdm ? 'flex' : 'none';
   }
+
+  applyBrandingToChrome(STATE.settings);
+  renderSettingsView();
 
   renderOverview();
   renderAgendaList();
@@ -3094,6 +3217,91 @@ function deleteUser(id) {
       } catch(e) { toast(e.message, 'err'); }
     }
   });
+}
+
+/* ---------- SETTINGS & BRANDING ---------- */
+function applyBrandingToChrome(s) {
+  if (!s) return;
+  var name = (s.brandName || 'Claude Calls You').trim();
+  var sub = (s.brandSubtitle || 'Ecosystem Command Center').trim();
+  var txt = (s.brandLogoText || 'CC').trim().slice(0, 4) || 'CC';
+  var url = (s.brandLogoUrl || '').trim();
+  var c1 = /^#[0-9a-fA-F]{3,8}$/.test(s.brandColor1 || '') ? s.brandColor1 : '#6366f1';
+  var c2 = /^#[0-9a-fA-F]{3,8}$/.test(s.brandColor2 || '') ? s.brandColor2 : '#10b981';
+
+  document.title = name + ' — Admin Dashboard';
+  var sideName = document.getElementById('sideBrandName');
+  var sideSub = document.getElementById('sideBrandSub');
+  var sideLogo = document.getElementById('sideLogo');
+  if (sideName) sideName.textContent = name;
+  if (sideSub) sideSub.textContent = sub;
+  if (sideLogo) {
+    sideLogo.style.background = 'linear-gradient(135deg,' + c1 + ',' + c2 + ')';
+    sideLogo.innerHTML = /^https?:\\/\\//i.test(url)
+      ? '<img src="' + esc(url) + '" alt="' + esc(name) + '" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />'
+      : esc(txt);
+  }
+}
+
+function renderSettingsView() {
+  var s = STATE.settings;
+  if (!s) return;
+  document.getElementById('setBrandName').value = s.brandName || 'Claude Calls You';
+  document.getElementById('setBrandSub').value = s.brandSubtitle || 'Ecosystem Command Center';
+  document.getElementById('setBrandLogoText').value = s.brandLogoText || 'CC';
+  document.getElementById('setBrandLogoUrl').value = s.brandLogoUrl || '';
+  document.getElementById('setBrandC1').value = /^#[0-9a-fA-F]{6}$/.test(s.brandColor1 || '') ? s.brandColor1 : '#6366f1';
+  document.getElementById('setBrandC2').value = /^#[0-9a-fA-F]{6}$/.test(s.brandColor2 || '') ? s.brandColor2 : '#10b981';
+  updateBrandPreview();
+}
+
+function updateBrandPreview() {
+  var name = document.getElementById('setBrandName').value.trim() || 'Claude Calls You';
+  var sub = document.getElementById('setBrandSub').value.trim();
+  var txt = document.getElementById('setBrandLogoText').value.trim().slice(0, 4) || 'CC';
+  var url = document.getElementById('setBrandLogoUrl').value.trim();
+  var c1 = document.getElementById('setBrandC1').value || '#6366f1';
+  var c2 = document.getElementById('setBrandC2').value || '#10b981';
+  document.getElementById('prevName').textContent = name;
+  document.getElementById('prevSub').textContent = sub;
+  var pl = document.getElementById('prevLogo');
+  pl.style.background = 'linear-gradient(135deg,' + c1 + ',' + c2 + ')';
+  pl.innerHTML = /^https?:\\/\\//i.test(url)
+    ? '<img src="' + esc(url) + '" alt="' + esc(name) + '" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />'
+    : esc(txt);
+}
+
+function applyBrandPreset(c1, c2) {
+  document.getElementById('setBrandC1').value = c1;
+  document.getElementById('setBrandC2').value = c2;
+  updateBrandPreview();
+}
+
+function resetBrandDefaults() {
+  document.getElementById('setBrandName').value = 'Claude Calls You';
+  document.getElementById('setBrandSub').value = 'Ecosystem Command Center';
+  document.getElementById('setBrandLogoText').value = 'CC';
+  document.getElementById('setBrandLogoUrl').value = '';
+  document.getElementById('setBrandC1').value = '#6366f1';
+  document.getElementById('setBrandC2').value = '#10b981';
+  updateBrandPreview();
+}
+
+async function saveBrandSettings() {
+  var patch = {
+    brandName: document.getElementById('setBrandName').value.trim() || 'Claude Calls You',
+    brandSubtitle: document.getElementById('setBrandSub').value.trim(),
+    brandLogoText: document.getElementById('setBrandLogoText').value.trim().slice(0, 4) || 'CC',
+    brandLogoUrl: document.getElementById('setBrandLogoUrl').value.trim(),
+    brandColor1: document.getElementById('setBrandC1').value,
+    brandColor2: document.getElementById('setBrandC2').value
+  };
+  try {
+    var res = await api('/api/settings', { method:'PUT', body: JSON.stringify(patch) });
+    STATE.settings = res.settings;
+    applyBrandingToChrome(STATE.settings);
+    toast('Branding saved live!');
+  } catch(e) { toast(e.message, 'err'); }
 }
 
 /* ---------- API & SECURITY ---------- */

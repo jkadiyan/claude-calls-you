@@ -1161,10 +1161,21 @@ export default {
 
     // Admin Dashboard UI
     if (url.pathname === "/admin" || url.pathname === "/admin/") {
-      const session = await getAdminSession(request, env);
-      if (!session) return html(renderLoginPage());
+      const [session, settings] = await Promise.all([
+        getAdminSession(request, env),
+        getSettings(env),
+      ]);
+      const branding = {
+        brandName: settings.brandName,
+        brandSubtitle: settings.brandSubtitle,
+        brandLogoText: settings.brandLogoText,
+        brandLogoUrl: settings.brandLogoUrl,
+        brandColor1: settings.brandColor1,
+        brandColor2: settings.brandColor2,
+      };
+      if (!session) return html(renderLoginPage(branding));
       ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
-      return html(renderDashboardPage());
+      return html(renderDashboardPage(branding));
     }
 
     // REST API routes

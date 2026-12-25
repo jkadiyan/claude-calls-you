@@ -53,6 +53,12 @@ export type CallEvent =
 export interface AppSettings {
   workerUrl: string;
   timezone: string;
+  brandName: string;
+  brandSubtitle: string;
+  brandLogoText: string;
+  brandLogoUrl: string;
+  brandColor1: string;
+  brandColor2: string;
   assistantName: string;
   personaPreset: string;
   personaInstructions: string;

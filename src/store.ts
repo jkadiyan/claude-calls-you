@@ -105,6 +105,12 @@ export function defaultSettings(env: Env): AppSettings {
   return {
     workerUrl: (env.WORKER_URL || "").replace(/\/+$/, ""),
     timezone: "Asia/Kolkata",
+    brandName: "Claude Calls You",
+    brandSubtitle: "Ecosystem Command Center",
+    brandLogoText: "CC",
+    brandLogoUrl: "",
+    brandColor1: "#6366f1",
+    brandColor2: "#10b981",
     assistantName: "Claude",
     personaPreset: "assistant",
     personaInstructions: "",
