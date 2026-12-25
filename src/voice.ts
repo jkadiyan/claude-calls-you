@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { buildLiveContextBlock, emitEvent, generateCallSummary } from "./integrations";
+import { generateWithFallback, getProviderModel } from "./llm";
 import {
   getAgendas,
   getCallLog,
@@ -257,7 +258,7 @@ async function resolveAgendaAndMeta(
     voice,
     language,
     languageMode,
-    model: settings.claudeModel || env.CLAUDE_MODEL || "claude-sonnet-5-5",
+    model: `${settings.aiProvider || "anthropic"}:${getProviderModel(settings, settings.aiProvider || "anthropic", env)}`,
     extraContext: contactContextParts.join("\n"),
     toNumber:
       override?.targetNumber?.trim() ||
@@ -331,41 +332,34 @@ async function interruptionNote(
   };
 }
 
-async function askClaude(
+async function askAssistant(
   env: Env,
   settings: AppSettings,
   meta: CallMeta,
   history: History,
-): Promise<{ text: string; content: Anthropic.ContentBlock[] }> {
-  const client = new Anthropic({
-    apiKey: env.ANTHROPIC_API_KEY,
-    timeout: settings.claudeTimeoutMs || 12_000,
-    maxRetries: 0,
-  });
+): Promise<{ text: string; content: Anthropic.ContentBlock[]; usedModel: string }> {
   const started = Date.now();
   const sys = await buildSystemPrompt(env, settings, meta);
-  const response = await client.messages.create({
-    model: meta.model || settings.claudeModel || env.CLAUDE_MODEL || "claude-sonnet-5-5",
-    max_tokens: settings.maxTokens || 2048,
-    thinking: { type: "between_tools" },
-    output_config: { effort: settings.effort || "low" },
+  const result = await generateWithFallback({
+    env,
+    settings,
     system: sys,
-    messages: history,
+    history,
+    maxTokens: settings.maxTokens || 2048,
+    timeoutMs: settings.claudeTimeoutMs || 12_000,
   });
-  console.log(`Claude replied in ${Date.now() - started} ms`);
-
-  if (response.stop_reason === "refusal") {
-    return {
-      text: `Sorry, इसमें मैं help नहीं कर सकती। ${END_MARKER}`,
-      content: response.content,
-    };
-  }
-  const text = response.content
-    .filter((b): b is Anthropic.TextBlock => b.type === "text")
-    .map((b) => b.text)
-    .join(" ")
-    .trim();
-  return { text, content: response.content };
+  console.log(
+    `AI (${result.provider}:${result.model}${result.usedFallback ? " fallback" : ""}) replied in ${Date.now() - started} ms`,
+  );
+  const content: Anthropic.ContentBlock[] =
+    result.contentBlocks && result.contentBlocks.length > 0
+      ? result.contentBlocks
+      : [{ type: "text", text: result.text } as Anthropic.TextBlock];
+  return {
+    text: result.text,
+    content,
+    usedModel: `${result.provider}:${result.model}`,
+  };
 }
 
 async function ensureCallLog(
@@ -608,22 +602,22 @@ async function runClaudeTurn(
   ctx?: ExecutionContext,
   existingLog?: CallLog,
 ): Promise<Response> {
-  let reply: { text: string; content: Anthropic.ContentBlock[] };
+  let reply: { text: string; content: Anthropic.ContentBlock[]; usedModel: string };
   try {
-    reply = await askClaude(env, settings, meta, history);
+    reply = await askAssistant(env, settings, meta, history);
   } catch (err) {
     const errMsg = String(err instanceof Error ? err.message : err).slice(0, 300);
-    console.error("Claude request failed:", errMsg);
+    console.error("AI request failed:", errMsg);
     const errLog = existingLog || (await ensureCallLog(env, meta));
-    errLog.error = `Claude API error: ${errMsg}`;
+    errLog.error = `AI error: ${errMsg}`;
     errLog.transcript.push({
       role: "system",
-      text: `Claude API error: ${errMsg}`,
+      text: `AI error: ${errMsg}`,
       at: new Date().toISOString(),
     });
     const consecutiveErrors = errLog.transcript
       .slice(-3)
-      .filter((t) => t.role === "system" && t.text.startsWith("Claude API error:")).length;
+      .filter((t) => t.role === "system" && t.text.startsWith("AI error:")).length;
     await saveCallLog(env, errLog, settings.logRetentionDays);
     if (history.length > 1) {
       history.pop();
@@ -633,7 +627,7 @@ async function runClaudeTurn(
       return sayAndHangUp(
         meta.voice,
         meta.language,
-        "Sorry, Claude API connect नहीं हो पा रहा है। कृपया admin dashboard में Call History या Logs check करें। Bye!",
+        "Sorry, AI API connect नहीं हो पा रहा है। कृपया admin dashboard में Call History या AI settings check करें। Bye!",
       );
     }
     return sayAndListen(env, settings, meta.voice, meta.language, settings.connectionErrorMessage);
@@ -649,6 +643,7 @@ async function runClaudeTurn(
   const spoken = reply.text.replace(STATE_TAG_RE, "").replace(END_MARKER, "").trim() || "Okay.";
 
   const log = existingLog || (await ensureCallLog(env, meta));
+  log.model = reply.usedModel;
   log.status = ending ? "completed" : "in-progress";
   log.turnCount += 1;
   if (agendaDone) log.agendaDone = agendaDone;

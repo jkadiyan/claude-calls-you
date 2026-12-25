@@ -1,5 +1,6 @@
 import {
   AgendaTemplate,
+  AIKeysConfig,
   AppSettings,
   AuthSession,
   CallLog,
@@ -22,6 +23,7 @@ const KEYS = {
   integrations: "cfg:integrations",
   context: "cfg:context",
   contacts: "cfg:contacts",
+  aiKeys: "cfg:ai_keys",
   users: "cfg:users",
   session: (hash: string) => `sess:${hash}`,
   youtubeSnapshot: "cache:youtube_snapshot",
@@ -104,7 +106,15 @@ export function defaultSettings(env: Env): AppSettings {
     assistantName: "Claude",
     personaPreset: "assistant",
     personaInstructions: "",
+    aiProvider: "anthropic",
+    fallbackProvider: "",
     claudeModel: env.CLAUDE_MODEL || "claude-sonnet-5-5",
+    geminiModel: "gemini-3.8-flash",
+    groqModel: "llama-3.3-70b-versatile",
+    openrouterModel: "meta-llama/llama-3.3-70b-instruct:free",
+    openaiModel: "gpt-4o-mini",
+    customBaseUrl: "",
+    customModel: "",
     effort: "low",
     maxTokens: 2048,
     claudeTimeoutMs: 12_000,
@@ -746,4 +756,64 @@ export async function getContacts(env: Env): Promise<Contact[]> {
 export async function saveContacts(env: Env, contacts: Contact[]): Promise<Contact[]> {
   await env.CALLS.put(KEYS.contacts, JSON.stringify(contacts.slice(0, 500)));
   return contacts.slice(0, 500);
+}
+
+// ---------- AI Provider API Keys (never included in backups) ----------
+
+export function defaultAIKeys(): AIKeysConfig {
+  return {
+    anthropic: "",
+    gemini: "",
+    groq: "",
+    openrouter: "",
+    openai: "",
+    custom: "",
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function getAIKeys(env: Env): Promise<AIKeysConfig> {
+  const defaults = defaultAIKeys();
+  const raw = await env.CALLS.get(KEYS.aiKeys);
+  if (!raw) return defaults;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AIKeysConfig>;
+    return { ...defaults, ...parsed };
+  } catch {
+    return defaults;
+  }
+}
+
+export async function saveAIKeys(env: Env, keys: AIKeysConfig): Promise<AIKeysConfig> {
+  keys.updatedAt = new Date().toISOString();
+  await env.CALLS.put(KEYS.aiKeys, JSON.stringify(keys));
+  return keys;
+}
+
+export function sanitizeAIKeysForClient(keys: AIKeysConfig, env: Env) {
+  return {
+    anthropic: maskSecret(keys.anthropic),
+    gemini: maskSecret(keys.gemini),
+    groq: maskSecret(keys.groq),
+    openrouter: maskSecret(keys.openrouter),
+    openai: maskSecret(keys.openai),
+    custom: maskSecret(keys.custom),
+    hasKey: {
+      anthropic: Boolean(keys.anthropic || env.ANTHROPIC_API_KEY),
+      gemini: Boolean(keys.gemini || env.GEMINI_API_KEY),
+      groq: Boolean(keys.groq || env.GROQ_API_KEY),
+      openrouter: Boolean(keys.openrouter || env.OPENROUTER_API_KEY),
+      openai: Boolean(keys.openai || env.OPENAI_API_KEY),
+      custom: Boolean(keys.custom),
+    },
+    source: {
+      anthropic: keys.anthropic ? "dashboard" : env.ANTHROPIC_API_KEY ? "cloudflare-secret" : "none",
+      gemini: keys.gemini ? "dashboard" : env.GEMINI_API_KEY ? "cloudflare-secret" : "none",
+      groq: keys.groq ? "dashboard" : env.GROQ_API_KEY ? "cloudflare-secret" : "none",
+      openrouter: keys.openrouter ? "dashboard" : env.OPENROUTER_API_KEY ? "cloudflare-secret" : "none",
+      openai: keys.openai ? "dashboard" : env.OPENAI_API_KEY ? "cloudflare-secret" : "none",
+      custom: keys.custom ? "dashboard" : "none",
+    },
+    updatedAt: keys.updatedAt,
+  };
 }

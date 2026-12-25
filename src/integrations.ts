@@ -1,4 +1,4 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { generateWithFallback } from "./llm";
 import {
   getContextItems,
   getIntegrations,
@@ -337,30 +337,22 @@ export async function generateCallSummary(env: Env, log: CallLog): Promise<CallS
   if (!log.transcript || log.transcript.length === 0) return null;
   const settings = await getSettings(env);
   const transcriptText = log.transcript
+    .filter((t) => t.role !== "system")
     .map((t) => `${t.role === "assistant" ? settings.assistantName : "User"}: ${t.text}`)
     .join("\n");
-
-  const client = new Anthropic({
-    apiKey: env.ANTHROPIC_API_KEY,
-    timeout: 15_000,
-    maxRetries: 0,
-  });
+  if (!transcriptText.trim()) return null;
 
   try {
-    const res = await client.messages.create({
-      model: settings.claudeModel || env.CLAUDE_MODEL || "claude-sonnet-5-5",
-      max_tokens: 600,
-      thinking: { type: "between_tools" },
-      output_config: { effort: "low" },
+    const res = await generateWithFallback({
+      env,
+      settings,
+      maxTokens: 600,
+      timeoutMs: 15_000,
       system:
         'Summarize this phone call transcript concisely in English (preserving important Hindi/Hinglish proper nouns). Return ONLY valid JSON with keys: {"summary": "2-3 sentence summary", "actionItems": ["short item"], "sentiment": "positive|neutral|stressed|productive"}',
-      messages: [{ role: "user", content: transcriptText }],
+      history: [{ role: "user", content: transcriptText }],
     });
-    const raw = res.content
-      .filter((b): b is Anthropic.TextBlock => b.type === "text")
-      .map((b) => b.text)
-      .join("")
-      .trim();
+    const raw = res.text.trim();
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return null;
     const parsed = JSON.parse(jsonMatch[0]) as {

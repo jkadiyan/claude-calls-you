@@ -1,4 +1,3 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { renderDashboardPage, renderLoginPage } from "./dashboard";
 import {
   emitEvent,
@@ -8,6 +7,7 @@ import {
   sendTelegramMessage,
   sendWhatsAppMessage,
 } from "./integrations";
+import { generateLLMReply, listProviderModels } from "./llm";
 import { runDueSchedules } from "./scheduler";
 import {
   buildRuntimeEnv,
@@ -17,6 +17,7 @@ import {
   ensureEnvSeedAdmin,
   ensureWorkerUrlSaved,
   getAgendas,
+  getAIKeys,
   getCallLog,
   getContacts,
   getContextItems,
@@ -32,9 +33,11 @@ import {
   randomToken,
   resolveSecretUpdate,
   safeEqual,
+  sanitizeAIKeysForClient,
   sanitizeIntegrationsForClient,
   sanitizeUser,
   saveAgendas,
+  saveAIKeys,
   saveCallLog,
   saveContacts,
   saveContextItems,
@@ -47,6 +50,8 @@ import {
 } from "./store";
 import {
   AgendaTemplate,
+  AIKeysConfig,
+  AIProvider,
   AuthSession,
   CallEvent,
   CallOverride,
@@ -254,6 +259,8 @@ async function handleApi(
   // Enforce write permissions: viewers are read-only; editors can operate calls/agendas/schedules/context
   const isAdminOnly =
     path.startsWith("/api/users") ||
+    path.startsWith("/api/ai/keys") ||
+    path === "/api/ai/models" ||
     path === "/api/integrations/rotate-key" ||
     path === "/api/backup" ||
     (path === "/api/settings" && method === "PUT") ||
@@ -268,7 +275,7 @@ async function handleApi(
 
   if (path === "/api/bootstrap" && method === "GET") {
     ctx.waitUntil(ensureWorkerUrlSaved(env, url.origin));
-    const [settings, agendas, schedules, integrations, calls, context, contacts, youtubeSnapshot, rawUsers] =
+    const [settings, agendas, schedules, integrations, calls, context, contacts, youtubeSnapshot, rawUsers, rawAiKeys] =
       await Promise.all([
         getSettings(env),
         getAgendas(env),
@@ -279,6 +286,7 @@ async function handleApi(
         getContacts(env),
         getYouTubeSnapshot(env),
         hasRole(session, ["admin"]) ? ensureEnvSeedAdmin(env) : Promise.resolve([] as DashboardUser[]),
+        hasRole(session, ["admin"]) ? getAIKeys(env) : Promise.resolve(null),
       ]);
     const sanInt = sanitizeIntegrationsForClient(integrations);
     if (!hasRole(session, ["admin"])) sanInt.integrationKey = "";
@@ -290,6 +298,7 @@ async function handleApi(
         role: session.role,
       },
       users: hasRole(session, ["admin"]) ? rawUsers.map(sanitizeUser) : [],
+      aiKeys: rawAiKeys ? sanitizeAIKeysForClient(rawAiKeys, env) : null,
       settings,
       agendas,
       schedules,
@@ -860,37 +869,91 @@ async function handleApi(
     return json(r, r.ok ? 200 : 400);
   }
 
-  // Claude API diagnostic test
-  if (path === "/api/claude/test" && method === "POST") {
+  // AI Provider API Keys (admin only, masked on read, never included in backups)
+  if (path === "/api/ai/keys" && method === "GET") {
+    return json({ aiKeys: sanitizeAIKeysForClient(await getAIKeys(env), env) });
+  }
+
+  if (path === "/api/ai/keys" && method === "PUT") {
+    const body = await readJson<Partial<AIKeysConfig>>(request);
+    const cur = await getAIKeys(env);
+    cur.anthropic = resolveSecretUpdate(body.anthropic, cur.anthropic);
+    cur.gemini = resolveSecretUpdate(body.gemini, cur.gemini);
+    cur.groq = resolveSecretUpdate(body.groq, cur.groq);
+    cur.openrouter = resolveSecretUpdate(body.openrouter, cur.openrouter);
+    cur.openai = resolveSecretUpdate(body.openai, cur.openai);
+    cur.custom = resolveSecretUpdate(body.custom, cur.custom);
+    await saveAIKeys(env, cur);
+    return json({ ok: true, aiKeys: sanitizeAIKeysForClient(cur, env) });
+  }
+
+  if (path === "/api/ai/models" && method === "POST") {
+    const body = await readJson<{
+      provider?: AIProvider;
+      apiKey?: string;
+      baseUrl?: string;
+    }>(request);
     const settings = await getSettings(env);
-    if (!env.ANTHROPIC_API_KEY) {
-      return json({ ok: false, error: "ANTHROPIC_API_KEY secret is not set in Cloudflare." }, 400);
+    const provider: AIProvider = body.provider || settings.aiProvider || "gemini";
+    const keyOverride =
+      body.apiKey && !body.apiKey.startsWith("••••") && body.apiKey.trim() !== "__CLEAR__"
+        ? body.apiKey.trim()
+        : undefined;
+    try {
+      const models = await listProviderModels({
+        env,
+        settings,
+        provider,
+        apiKeyOverride: keyOverride,
+        baseUrlOverride: body.baseUrl?.trim() || undefined,
+      });
+      return json({ ok: true, provider, models });
+    } catch (err) {
+      return json({ ok: false, error: String(err instanceof Error ? err.message : err).slice(0, 300) }, 502);
     }
-    const model = settings.claudeModel || env.CLAUDE_MODEL || "claude-sonnet-5-5";
+  }
+
+  // Unified AI Provider diagnostic test (also aliased at /api/claude/test)
+  if ((path === "/api/ai/test" || path === "/api/claude/test") && method === "POST") {
+    const body = await readJson<{
+      provider?: AIProvider;
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+    }>(request);
+    const settings = await getSettings(env);
+    const provider: AIProvider = body.provider || settings.aiProvider || "anthropic";
+    const isAdmin = hasRole(session, ["admin"]);
+    const keyOverride =
+      isAdmin && body.apiKey && !body.apiKey.startsWith("••••") && body.apiKey.trim() !== "__CLEAR__"
+        ? body.apiKey.trim()
+        : undefined;
     const started = Date.now();
     try {
-      const client = new Anthropic({
-        apiKey: env.ANTHROPIC_API_KEY,
-        timeout: settings.claudeTimeoutMs || 12_000,
-        maxRetries: 0,
+      const res = await generateLLMReply({
+        env,
+        settings,
+        provider,
+        model: body.model?.trim() || undefined,
+        apiKeyOverride: keyOverride,
+        baseUrlOverride: body.baseUrl?.trim() || undefined,
+        system: "",
+        history: [{ role: "user", content: "Reply with OK only." }],
+        maxTokens: 32,
+        timeoutMs: settings.claudeTimeoutMs || 12_000,
       });
-      const res = await client.messages.create({
-        model,
-        max_tokens: 32,
-        thinking: { type: "between_tools" },
-        output_config: { effort: settings.effort || "low" },
-        messages: [{ role: "user", content: "Reply with OK only." }],
+      return json({
+        ok: true,
+        provider: res.provider,
+        model: res.model,
+        latencyMs: Date.now() - started,
+        reply: res.text,
       });
-      const text = res.content
-        .filter((b): b is Anthropic.TextBlock => b.type === "text")
-        .map((b) => b.text)
-        .join(" ")
-        .trim();
-      return json({ ok: true, model, latencyMs: Date.now() - started, reply: text });
     } catch (err) {
       return json({
         ok: false,
-        model,
+        provider,
+        model: body.model || "",
         latencyMs: Date.now() - started,
         error: String(err instanceof Error ? err.message : err).slice(0, 400),
       }, 502);

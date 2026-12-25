@@ -675,6 +675,80 @@ export function renderDashboardPage(): string {
 
       <!-- VOICE & AI -->
       <section class="view" id="view-voice">
+        <div class="card mb">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">AI Provider &amp; API Keys (Free &amp; Paid Models)</h3>
+              <p class="card-sub">Switch between Google Gemini (free tier), Groq (free, ultra-fast), OpenRouter (free models), Claude, OpenAI, or any OpenAI-compatible API — with optional automatic fallback.</p>
+            </div>
+            <span class="badge b-green" id="aiActiveBadge">Active: —</span>
+          </div>
+
+          <div class="day-pills mb" id="aiProviderPills"></div>
+
+          <div class="grid g-2">
+            <div class="field">
+              <label>Primary AI Provider (used on live calls &amp; summaries)</label>
+              <select id="vsProvider" onchange="onAiProviderChange()">
+                <option value="gemini">Google Gemini (FREE tier — recommended)</option>
+                <option value="groq">Groq (FREE tier — ultra-fast Llama)</option>
+                <option value="openrouter">OpenRouter (FREE :free models)</option>
+                <option value="anthropic">Anthropic Claude (Paid API credit)</option>
+                <option value="openai">OpenAI (Paid API credit)</option>
+                <option value="custom">Custom OpenAI-Compatible API</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Fallback Provider (auto-switches if primary fails / out of credit)</label>
+              <select id="vsFallbackProvider">
+                <option value="">None (no fallback)</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="groq">Groq</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="openai">OpenAI</option>
+                <option value="custom">Custom OpenAI-Compatible</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="aiSelectedBox" style="background:#0f1624;border:1px solid var(--border);border-radius:12px;padding:14px;margin-top:4px">
+            <div class="row-between mb">
+              <strong id="aiBoxTitle">Provider Settings</strong>
+              <span style="font-size:12px" id="aiKeyLink"></span>
+            </div>
+            <div class="grid g-2">
+              <div class="field">
+                <label>API Key <span style="color:var(--dim);font-weight:400" id="aiKeySourceHint"></span></label>
+                <input type="password" id="aiKeyInput" placeholder="Paste API key (•••• keeps saved, __CLEAR__ removes)" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label>Model ID</label>
+                <div class="row">
+                  <input type="text" id="aiModelInput" class="grow" placeholder="e.g. gemini-3.8-flash" />
+                  <button class="btn btn-sm" type="button" onclick="loadProviderModels()">Load Models</button>
+                </div>
+              </div>
+            </div>
+            <div class="field" id="aiLoadedModelsWrap" style="display:none">
+              <label>Available Models (click to select)</label>
+              <select id="aiLoadedModels" onchange="if(this.value)document.getElementById('aiModelInput').value=this.value;"></select>
+            </div>
+            <div class="field" id="aiCustomBaseWrap" style="display:none">
+              <label>Custom OpenAI-Compatible Base URL</label>
+              <input type="url" id="vsCustomBaseUrl" placeholder="e.g. https://api.cerebras.ai/v1 or https://api.deepseek.com/v1" />
+            </div>
+            <div class="row-between mt">
+              <span style="font-size:11.5px;color:var(--dim)">API keys are saved in encrypted KV (admin-only), masked on reload, and never exported in backups.</span>
+              <div class="row">
+                <button class="btn btn-sm" type="button" onclick="testActiveAi()">Test Selected AI</button>
+                <button class="btn btn-primary btn-sm" type="button" onclick="saveAiProviderAndKey()">Save Provider &amp; Key</button>
+              </div>
+            </div>
+            <div id="aiTestResultTop" style="margin-top:10px;font-size:12.5px"></div>
+          </div>
+        </div>
+
         <div class="grid g-2">
           <div class="card">
             <h3 class="card-title mb">Voice &amp; Speech Recognition</h3>
@@ -726,11 +800,11 @@ export function renderDashboardPage(): string {
             <h3 class="card-title mb">AI Brain &amp; Behavior</h3>
             <div class="grid g-2">
               <div class="field">
-                <label>Claude Model</label>
+                <label>Claude Model (legacy / Anthropic)</label>
                 <input type="text" id="vsModel" placeholder="claude-sonnet-5-5" />
               </div>
               <div class="field">
-                <label>Reasoning Effort</label>
+                <label>Reasoning Effort (Anthropic)</label>
                 <select id="vsEffort">
                   <option value="low">low (Fastest for phone)</option>
                   <option value="medium">medium (Balanced)</option>
@@ -851,7 +925,7 @@ export function renderDashboardPage(): string {
             <span class="badge b-muted">Log Retention: <input type="number" id="vsRetDays" style="width:62px;padding:3px 6px;margin-left:4px" />d</span>
           </div>
           <div class="row">
-            <button class="btn" onclick="testClaudeApi()">Test Claude API</button>
+            <button class="btn" onclick="testClaudeApi()">Test Active AI</button>
             <button class="btn btn-primary" onclick="saveVoiceSettings()">Save Voice &amp; AI Settings</button>
           </div>
         </div>
@@ -1224,6 +1298,7 @@ var STATE = {
   contacts: [],
   editingContactId: null,
   selectedContactIds: [],
+  aiKeys: null,
   users: [],
   currentUser: null,
   youtubeSnapshot: null,
@@ -1383,6 +1458,7 @@ async function refreshAll() {
     STATE.calls = boot.calls;
     STATE.context = boot.context;
     STATE.contacts = boot.contacts || [];
+    STATE.aiKeys = boot.aiKeys || null;
     STATE.users = boot.users || [];
     STATE.currentUser = boot.currentUser || null;
     STATE.youtubeSnapshot = boot.youtubeSnapshot;
@@ -1447,7 +1523,14 @@ function renderOverview() {
   document.getElementById('stTotalCalls').textContent = total;
   document.getElementById('stCompletedCalls').textContent = completed + ' completed';
   document.getElementById('stAvgDur').textContent = avg + 's';
-  document.getElementById('stModelFoot').textContent = STATE.settings.claudeModel + ' · ' + STATE.settings.ttsVoice;
+  var pName = STATE.settings.aiProvider || 'anthropic';
+  var pModel = pName === 'gemini' ? STATE.settings.geminiModel
+    : pName === 'groq' ? STATE.settings.groqModel
+    : pName === 'openrouter' ? STATE.settings.openrouterModel
+    : pName === 'openai' ? STATE.settings.openaiModel
+    : pName === 'custom' ? STATE.settings.customModel
+    : STATE.settings.claudeModel;
+  document.getElementById('stModelFoot').textContent = pName + ':' + (pModel || 'default') + ' · ' + STATE.settings.ttsVoice;
   document.getElementById('stSchedules').textContent = activeScheds.length;
   document.getElementById('stNextSched').textContent = activeScheds[0] ? (activeScheds[0].name + ' (' + activeScheds[0].time + ')') : 'No schedule enabled';
   document.getElementById('stEco').textContent = ecoCount;
@@ -2042,7 +2125,11 @@ function renderVoiceSettings() {
   document.getElementById('vsSttLang').value = s.speechLanguage || '';
   document.getElementById('vsSpeechTimeout').value = s.speechTimeout || '1';
   document.getElementById('vsListenTimeout').value = s.listenTimeout || 8;
+  document.getElementById('vsProvider').value = s.aiProvider || 'anthropic';
+  document.getElementById('vsFallbackProvider').value = s.fallbackProvider || '';
+  document.getElementById('vsCustomBaseUrl').value = s.customBaseUrl || '';
   document.getElementById('vsModel').value = s.claudeModel || '';
+  renderAiProviderBox();
   document.getElementById('vsEffort').value = s.effort || 'low';
   document.getElementById('vsMaxTokens').value = s.maxTokens || 2048;
   document.getElementById('vsTimeoutMs').value = s.claudeTimeoutMs || 12000;
@@ -2069,25 +2156,130 @@ function renderVoiceSettings() {
   document.getElementById('vsRetDays').value = s.logRetentionDays || 30;
 }
 
-async function testClaudeApi() {
-  var box = document.getElementById('claudeTestResult');
-  box.innerHTML = '<span class="badge b-blue">Testing Claude API...</span>';
+var AI_META = {
+  gemini: { label: 'Google Gemini (FREE)', placeholder: 'gemini-3.8-flash', keyHint: 'https://aistudio.google.com/apikey', keyLabel: 'Get Free Gemini Key →', modelField: 'geminiModel' },
+  groq: { label: 'Groq (FREE, ultra-fast)', placeholder: 'llama-3.3-70b-versatile', keyHint: 'https://console.groq.com/keys', keyLabel: 'Get Free Groq Key →', modelField: 'groqModel' },
+  openrouter: { label: 'OpenRouter (FREE models)', placeholder: 'meta-llama/llama-3.3-70b-instruct:free', keyHint: 'https://openrouter.ai/keys', keyLabel: 'Get Free OpenRouter Key →', modelField: 'openrouterModel' },
+  anthropic: { label: 'Anthropic Claude', placeholder: 'claude-sonnet-5-5', keyHint: 'https://platform.claude.com/settings/keys', keyLabel: 'Open Anthropic Keys →', modelField: 'claudeModel' },
+  openai: { label: 'OpenAI', placeholder: 'gpt-4o-mini', keyHint: 'https://platform.openai.com/api-keys', keyLabel: 'Open OpenAI Keys →', modelField: 'openaiModel' },
+  custom: { label: 'Custom OpenAI-Compatible', placeholder: 'model-name', keyHint: '', keyLabel: '', modelField: 'customModel' }
+};
+
+function renderAiProviderBox() {
+  var keys = STATE.aiKeys;
+  var cur = document.getElementById('vsProvider').value || 'gemini';
+  var meta = AI_META[cur] || AI_META.gemini;
+  var s = STATE.settings || {};
+
+  document.getElementById('aiActiveBadge').textContent = 'Active: ' + (s.aiProvider || 'anthropic');
+  document.getElementById('aiProviderPills').innerHTML = Object.keys(AI_META).map(function(k){
+    var has = keys && keys.hasKey && keys.hasKey[k];
+    var isCur = k === cur;
+    return '<button type="button" class="day-pill ' + (isCur ? 'on' : '') + '" onclick="selectAiTab(\\'' + k + '\\')">' +
+      '<span class="dot ' + (has ? 'green' : '') + '" style="display:inline-block;margin-right:6px;vertical-align:middle"></span>' +
+      esc(k.toUpperCase()) + (has ? ' ✓' : '') + '</button>';
+  }).join('');
+
+  document.getElementById('aiBoxTitle').textContent = meta.label;
+  document.getElementById('aiKeyLink').innerHTML = meta.keyHint
+    ? '<a href="' + esc(meta.keyHint) + '" target="_blank" rel="noopener">' + esc(meta.keyLabel) + '</a>'
+    : '';
+  var src = (keys && keys.source && keys.source[cur]) || 'none';
+  document.getElementById('aiKeySourceHint').textContent =
+    src === 'dashboard' ? '(saved in dashboard)' : (src === 'cloudflare-secret' ? '(using Cloudflare secret)' : '(no key yet)');
+  document.getElementById('aiKeyInput').value = (keys && keys[cur]) || '';
+  document.getElementById('aiModelInput').placeholder = meta.placeholder;
+  document.getElementById('aiModelInput').value = s[meta.modelField] || meta.placeholder;
+  document.getElementById('aiCustomBaseWrap').style.display = cur === 'custom' ? 'flex' : 'none';
+  document.getElementById('aiLoadedModelsWrap').style.display = 'none';
+}
+
+function selectAiTab(provider) {
+  document.getElementById('vsProvider').value = provider;
+  renderAiProviderBox();
+}
+
+function onAiProviderChange() {
+  renderAiProviderBox();
+}
+
+async function loadProviderModels() {
+  var provider = document.getElementById('vsProvider').value;
+  var apiKey = document.getElementById('aiKeyInput').value.trim();
+  var baseUrl = document.getElementById('vsCustomBaseUrl').value.trim();
   try {
-    var res = await fetch('/api/claude/test', { method:'POST', headers:{'Content-Type':'application/json'} });
+    toast('Fetching models from ' + provider + '...');
+    var res = await api('/api/ai/models', {
+      method:'POST',
+      body: JSON.stringify({ provider: provider, apiKey: apiKey || undefined, baseUrl: baseUrl || undefined })
+    });
+    var sel = document.getElementById('aiLoadedModels');
+    sel.innerHTML = '<option value="">-- Pick a model (' + res.models.length + ' found) --</option>' +
+      res.models.map(function(m){ return '<option value="' + esc(m) + '">' + esc(m) + '</option>'; }).join('');
+    document.getElementById('aiLoadedModelsWrap').style.display = 'flex';
+    toast('Loaded ' + res.models.length + ' models for ' + provider);
+  } catch(e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function saveAiProviderAndKey() {
+  var provider = document.getElementById('vsProvider').value;
+  var meta = AI_META[provider];
+  var keyVal = document.getElementById('aiKeyInput').value.trim();
+  var modelVal = document.getElementById('aiModelInput').value.trim() || meta.placeholder;
+  var fallback = document.getElementById('vsFallbackProvider').value;
+  var customBaseUrl = document.getElementById('vsCustomBaseUrl').value.trim();
+
+  var settingsPatch = { aiProvider: provider, fallbackProvider: fallback, customBaseUrl: customBaseUrl };
+  settingsPatch[meta.modelField] = modelVal;
+
+  try {
+    if (STATE.currentUser && STATE.currentUser.role === 'admin') {
+      var keyPatch = {};
+      keyPatch[provider] = keyVal;
+      var kRes = await api('/api/ai/keys', { method:'PUT', body: JSON.stringify(keyPatch) });
+      STATE.aiKeys = kRes.aiKeys;
+    }
+    var sRes = await api('/api/settings', { method:'PUT', body: JSON.stringify(settingsPatch) });
+    STATE.settings = sRes.settings;
+    toast('Switched active AI to ' + provider + ' (' + modelVal + ')!');
+    renderAll();
+  } catch(e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function runAiTest(boxId, inlineOverride) {
+  var box = document.getElementById(boxId);
+  box.innerHTML = '<span class="badge b-blue">Testing AI connection...</span>';
+  try {
+    var payload = inlineOverride ? {
+      provider: document.getElementById('vsProvider').value,
+      model: document.getElementById('aiModelInput').value.trim(),
+      apiKey: document.getElementById('aiKeyInput').value.trim() || undefined,
+      baseUrl: document.getElementById('vsCustomBaseUrl').value.trim() || undefined
+    } : {};
+    var res = await fetch('/api/ai/test', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
     var data = await res.json().catch(function(){ return {}; });
     if (res.ok && data.ok) {
-      box.innerHTML = '<div class="codebox" style="border-color:rgba(16,185,129,.45);color:#34d399">OK · Model: ' + esc(data.model) + ' · Latency: ' + esc(data.latencyMs) + ' ms · Reply: ' + esc(data.reply) + '</div>';
-      toast('Claude API is working!');
+      box.innerHTML = '<div class="codebox" style="border-color:rgba(16,185,129,.45);color:#34d399">OK · Provider: ' + esc(data.provider) + ' · Model: ' + esc(data.model) + ' · Latency: ' + esc(data.latencyMs) + ' ms · Reply: ' + esc(data.reply) + '</div>';
+      toast(data.provider + ' API is working!');
     } else {
-      box.innerHTML = '<div class="codebox" style="border-color:rgba(244,63,94,.5);color:#fb7185">FAILED (' + esc(data.model || '') + '): ' + esc(data.error || ('HTTP ' + res.status)) + '</div>';
-      toast('Claude API error — see details below', 'err');
+      box.innerHTML = '<div class="codebox" style="border-color:rgba(244,63,94,.5);color:#fb7185">FAILED (' + esc(data.provider || '') + ' ' + esc(data.model || '') + '): ' + esc(data.error || ('HTTP ' + res.status)) + '</div>';
+      toast('AI test failed — see details below', 'err');
     }
   } catch(e) {
     box.innerHTML = '<div class="codebox" style="border-color:rgba(244,63,94,.5);color:#fb7185">Network error: ' + esc(e.message) + '</div>';
   }
 }
 
+function testActiveAi() { return runAiTest('aiTestResultTop', true); }
+function testClaudeApi() { return runAiTest('claudeTestResult', false); }
+
 async function saveVoiceSettings() {
+  var activeProv = document.getElementById('vsProvider').value;
+  var meta = AI_META[activeProv];
   var patch = {
     ttsVoice: document.getElementById('vsVoice').value.trim(),
     callLanguage: document.getElementById('vsLang').value.trim(),
@@ -2095,6 +2287,9 @@ async function saveVoiceSettings() {
     speechLanguage: document.getElementById('vsSttLang').value.trim(),
     speechTimeout: document.getElementById('vsSpeechTimeout').value.trim() || '1',
     listenTimeout: Number(document.getElementById('vsListenTimeout').value),
+    aiProvider: activeProv,
+    fallbackProvider: document.getElementById('vsFallbackProvider').value,
+    customBaseUrl: document.getElementById('vsCustomBaseUrl').value.trim(),
     claudeModel: document.getElementById('vsModel').value.trim(),
     effort: document.getElementById('vsEffort').value,
     maxTokens: Number(document.getElementById('vsMaxTokens').value),
@@ -2121,6 +2316,9 @@ async function saveVoiceSettings() {
     historyTtlSeconds: Number(document.getElementById('vsHistTtl').value),
     logRetentionDays: Number(document.getElementById('vsRetDays').value)
   };
+  if (meta && meta.modelField && document.getElementById('aiModelInput').value.trim()) {
+    patch[meta.modelField] = document.getElementById('aiModelInput').value.trim();
+  }
   try {
     var res = await api('/api/settings', { method:'PUT', body: JSON.stringify(patch) });
     STATE.settings = res.settings;

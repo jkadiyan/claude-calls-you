@@ -1,6 +1,10 @@
 export interface Env {
   CALLS: KVNamespace;
   ANTHROPIC_API_KEY: string;
+  GEMINI_API_KEY?: string;
+  GROQ_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  OPENAI_API_KEY?: string;
   TWILIO_ACCOUNT_SID: string;
   TWILIO_API_KEY_SID: string;
   TWILIO_API_KEY_SECRET: string;
@@ -26,6 +30,18 @@ export interface RuntimeEnv extends Env {
 
 export type LanguageMode = "hinglish" | "hindi" | "english" | "custom";
 export type EffortLevel = "low" | "medium" | "high";
+export type AIProvider = "anthropic" | "gemini" | "groq" | "openrouter" | "openai" | "custom";
+
+export interface AIKeysConfig {
+  anthropic: string;
+  gemini: string;
+  groq: string;
+  openrouter: string;
+  openai: string;
+  custom: string;
+  updatedAt: string;
+}
+
 export type CallEvent =
   | "call.started"
   | "call.completed"
@@ -39,7 +55,15 @@ export interface AppSettings {
   assistantName: string;
   personaPreset: string;
   personaInstructions: string;
+  aiProvider: AIProvider;
+  fallbackProvider: "" | AIProvider;
   claudeModel: string;
+  geminiModel: string;
+  groqModel: string;
+  openrouterModel: string;
+  openaiModel: string;
+  customBaseUrl: string;
+  customModel: string;
   effort: EffortLevel;
   maxTokens: number;
   claudeTimeoutMs: number;
